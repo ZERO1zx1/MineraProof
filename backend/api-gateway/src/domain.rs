@@ -73,6 +73,10 @@ pub(crate) struct WeighbridgeCsvRequest {
     inspect_headers: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     column_map: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    include_review_rows: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    row_edits: BTreeMap<u32, BTreeMap<String, String>>,
 }
 
 pub(crate) async fn validate_weighbridge_csv(

@@ -67,6 +67,31 @@ def test_weighbridge_inspects_and_maps_site_columns():
     assert result.json()["detail"]["code"] == "INVALID_CSV_COLUMN_MAP"
 
 
+def test_weighbridge_review_revalidates_an_edited_csv_record():
+    url = "/internal/validate-weighbridge-csv"
+    source = (
+        "ticket_no,truck_plate,gross_kg,tare_kg,net_kg,weighed_at_utc,mv_license\n"
+        "\"T-1\nline two\",1234УБА,22000,8000,14000,2026-11-29T10:00:00Z,MV-123456\n"
+        "T-2,BAD,22000,8000,14000,2026-11-29T10:00:00Z,MV-123456\n"
+    )
+    request = {"csv_text": source, "include_review_rows": True}
+    first = client.post(url, json=request).json()
+    assert [row["row_index"] for row in first["review_rows"]] == [2, 4]
+    assert first["review_rows"][1]["values"]["truck_plate"] == "BAD"
+    assert len(first["valid_rows"]) == 1
+
+    response = client.post(url, json={**request, "row_edits": {"4": {"truck_plate": "5678УБА"}}})
+    assert response.status_code == 200
+    corrected = response.json()
+    assert corrected["valid_rows"][1]["truck_plate"] == "5678УБА"
+    assert corrected["error_rows"] == []
+    assert first["valid_rows"][0] == corrected["valid_rows"][0]
+
+    response = client.post(url, json={**request, "row_edits": {"3": {"truck_plate": "5678УБА"}}})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "INVALID_CSV_ROW_EDIT"
+
+
 def test_epcis_never_invents_live_data():
     response = client.post(
         "/internal/export-epcis",

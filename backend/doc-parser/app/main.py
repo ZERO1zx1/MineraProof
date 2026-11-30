@@ -42,6 +42,8 @@ class CsvPayload(BaseModel):
     csv_text: str
     inspect_headers: bool = False
     column_map: dict[str, str] | None = None
+    include_review_rows: bool = False
+    row_edits: dict[int, dict[str, str]] = Field(default_factory=dict)
 
 
 class EpcisPayload(BaseModel):
@@ -137,6 +139,8 @@ def validate_weighbridge_csv(payload: CsvPayload) -> dict[str, Any]:
 
     valid_rows: list[dict[str, str]] = []
     errors: list[dict[str, Any]] = []
+    review_rows: list[dict[str, Any]] = []
+    remaining_edits = payload.row_edits.copy()
     while True:
         row_index = reader.line_num + 1
         try:
@@ -149,21 +153,33 @@ def validate_weighbridge_csv(payload: CsvPayload) -> dict[str, Any]:
             continue
         if len(values) != len(columns):
             errors.append({"row_index": row_index, "column": "", "code": "CSV_COLUMN_COUNT_MISMATCH", "message": "Row must have the same number of columns as the header"})
+            if payload.include_review_rows:
+                review_rows.append({"row_index": row_index, "values": None})
             continue
         row = {name: values[index].strip() for name, index in indexes.items()}
+        edits = remaining_edits.pop(row_index, {})
+        if edits.keys() - indexes.keys():
+            raise HTTPException(422, detail={"code": "INVALID_CSV_ROW_EDIT", "row_index": row_index})
+        row.update({name: value.strip() for name, value in edits.items()})
+        if payload.include_review_rows:
+            review_rows.append({"row_index": row_index, "values": row})
         row_errors: list[tuple[str, str, str]] = []
         if not 1 <= len(row["ticket_no"]) <= 64:
             row_errors.append(("ticket_no", "INVALID_TICKET_NO", "Ticket number must contain 1 to 64 characters"))
-        try:
-            gross, tare, net = (parse_mass_kg(row[name]) for name in ("gross_kg", "tare_kg", "net_kg"))
+        masses = {}
+        for column in ("gross_kg", "tare_kg", "net_kg"):
+            try:
+                masses[column] = parse_mass_kg(row[column])
+            except ValueError:
+                row_errors.append((column, "INVALID_WEIGHT", "Weights must be finite decimal values"))
+        if len(masses) == 3:
+            gross, tare, net = (masses[name] for name in ("gross_kg", "tare_kg", "net_kg"))
             if gross <= tare:
                 row_errors.append(("gross_kg", "GROSS_NOT_GREATER_THAN_TARE", "Gross weight must exceed tare"))
             if net <= 0:
                 row_errors.append(("net_kg", "INVALID_WEIGHT", "Net weight must be positive"))
             if abs((gross - tare) - net) > Decimal("1"):
                 row_errors.append(("net_kg", "MASS_BALANCE_MISMATCH", "gross - tare must equal net within 1 kg"))
-        except ValueError:
-            row_errors.append(("gross_kg", "INVALID_WEIGHT", "Weights must be finite decimal values"))
         if not MN_PLATE.fullmatch(row.get("truck_plate", "").upper()):
             row_errors.append(("truck_plate", "INVALID_MN_PLATE", "Invalid Mongolian vehicle plate"))
         if not MV_LICENSE.fullmatch(row.get("mv_license", "")):
@@ -181,6 +197,8 @@ def validate_weighbridge_csv(payload: CsvPayload) -> dict[str, Any]:
         else:
             valid_rows.append(row)
 
+    if remaining_edits:
+        raise HTTPException(422, detail={"code": "INVALID_CSV_ROW_EDIT", "row_index": min(remaining_edits)})
     error_buffer = io.StringIO(newline="")
     writer = csv.DictWriter(error_buffer, fieldnames=("row_index", "column", "code", "message"))
     writer.writeheader()
@@ -189,6 +207,7 @@ def validate_weighbridge_csv(payload: CsvPayload) -> dict[str, Any]:
         "valid_rows": valid_rows,
         "error_rows": errors,
         "error_csv_b64": base64.b64encode(error_buffer.getvalue().encode()).decode(),
+        **({"review_rows": review_rows} if payload.include_review_rows else {}),
     }
 
 

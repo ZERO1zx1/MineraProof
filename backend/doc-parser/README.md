@@ -14,7 +14,7 @@
 ## 3. Weighbridge CSV Validation Rules
 - Required columns: `ticket_no`, `truck_plate`, `gross_kg`, `tare_kg`, `net_kg`, `weighed_at_utc`, `mv_license`.
 - Deterministic checks: canonical decimal weights only (no exponent/sign/precision drift), `gross_kg > tare_kg`, `abs((gross_kg - tare_kg) - net_kg) <= 1.0`, valid Mongolian plate regex, valid ISO-8601 timestamp.
-- Returns `{ valid_rows[], error_rows: [{ row_index, column, code, message }], error_csv_b64 }` so Tauri Desktop supports partial import + downloadable error CSV.
+- Returns `{ valid_rows[], error_rows: [{ row_index, column, code, message }], error_csv_b64 }` for partial import and downloadable errors. Desktop requests `include_review_rows` and sends `row_edits` keyed by the original CSV line number. The parser revalidates edited rows before the desktop queues them.
 
 ## 4. Hard Security Invariant
 - `doc-parser` NEVER signs, approves, or mutates `effective_revision`.

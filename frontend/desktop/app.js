@@ -9,7 +9,14 @@ const csvColumns = document.querySelector("#csv-columns");
 const csvColumnFields = document.querySelector("#csv-column-fields");
 const csvValidate = document.querySelector("#validate-csv");
 const csvQueue = document.querySelector("#queue-csv");
-const csvErrors = document.querySelector("#csv-errors");
+const csvReview = document.querySelector("#csv-review");
+const csvRows = document.querySelector("#csv-rows");
+const csvErrorsOnly = document.querySelector("#csv-errors-only");
+const csvSearch = document.querySelector("#csv-search");
+const csvPrevious = document.querySelector("#csv-prev");
+const csvNext = document.querySelector("#csv-next");
+const csvPageLabel = document.querySelector("#csv-page");
+const csvShortcuts = document.querySelector("#csv-shortcut-dialog");
 const csvDownload = document.querySelector("#download-csv-errors");
 const csvTemplate = "ticket_no,truck_plate,gross_kg,tare_kg,net_kg,weighed_at_utc,mv_license\r\n";
 const syncStatus = document.querySelector("#sync-state");
@@ -19,6 +26,11 @@ let syncing = false;
 let csvText = "";
 let csvPresetKey = "";
 let csvErrorReport = "";
+let csvReviewRows = [];
+let csvPage = 0;
+let csvEditsPending = false;
+const csvEdits = new Map();
+const csvQueuedRows = new Set();
 let validatedRows = [];
 
 function apiBase() {
@@ -201,11 +213,129 @@ document.querySelector("#login").addEventListener("click", async () => {
 function clearCsvValidation() {
   validatedRows = [];
   csvErrorReport = "";
+  csvReviewRows = [];
+  csvPage = 0;
+  csvEditsPending = false;
+  csvEdits.clear();
   csvQueue.disabled = true;
-  csvErrors.replaceChildren();
-  csvErrors.hidden = true;
+  csvReview.hidden = true;
+  csvRows.replaceChildren();
+  csvSearch.value = "";
   csvDownload.hidden = true;
 }
+
+function renderCsvReview() {
+  const search = csvSearch.value.trim().toLowerCase();
+  const rows = csvReviewRows.filter(({ row_index, values, errors }) => {
+    if (csvErrorsOnly.checked && !errors.length) return false;
+    const current = { ...values, ...csvEdits.get(row_index) };
+    return [String(row_index), current.ticket_no, current.truck_plate, current.mv_license]
+      .some((value) => value?.toLowerCase().includes(search));
+  });
+  const pageSize = 10;
+  const pageCount = Math.ceil(rows.length / pageSize);
+  csvPage = Math.max(0, Math.min(csvPage, pageCount - 1));
+  csvPageLabel.value = pageCount ? `${csvPage + 1} / ${pageCount}` : "Мөр олдсонгүй";
+  csvPrevious.disabled = csvPage === 0;
+  csvNext.disabled = csvPage + 1 >= pageCount;
+  csvRows.replaceChildren();
+  for (const { row_index, values, errors } of rows.slice(csvPage * pageSize, (csvPage + 1) * pageSize)) {
+    const article = document.createElement("article");
+    const heading = document.createElement("strong");
+    heading.textContent = `Мөр ${row_index}`;
+    article.append(heading);
+    if (errors.length) {
+      const list = document.createElement("ul");
+      list.className = "csv-row-errors mono";
+      list.id = `csv-errors-${row_index}`;
+      for (const { column, message } of errors) {
+        const item = document.createElement("li");
+        item.textContent = column ? `${column} · ${message}` : message;
+        list.append(item);
+      }
+      article.append(list);
+    }
+    if (values) {
+      const fields = document.createElement("div");
+      fields.className = "csv-edit-fields";
+      const locked = csvQueuedRows.has(row_index);
+      for (const [name, value] of Object.entries(values)) {
+        const label = document.createElement("label");
+        label.textContent = name;
+        const input = document.createElement("input");
+        input.value = csvEdits.get(row_index)?.[name] ?? value;
+        input.readOnly = locked;
+        if (errors.some(({ column }) => column === name)) {
+          input.setAttribute("aria-invalid", "true");
+          input.setAttribute("aria-describedby", `csv-errors-${row_index}`);
+        }
+        input.addEventListener("input", () => {
+          const edits = csvEdits.get(row_index) ?? {};
+          edits[name] = input.value;
+          csvEdits.set(row_index, edits);
+          csvEditsPending = true;
+          csvQueue.disabled = true;
+          csvDownload.hidden = true;
+          csvStatus.textContent = "Зассан мөрүүдийг дахин шалгана уу.";
+          csvStatus.className = "mono";
+        });
+        label.append(input);
+        fields.append(label);
+      }
+      article.append(fields);
+      if (locked) {
+        const stored = document.createElement("p");
+        stored.textContent = "Дараалалд хадгалсан";
+        article.append(stored);
+      }
+    }
+    csvRows.append(article);
+  }
+}
+
+csvSearch.addEventListener("input", () => {
+  csvPage = 0;
+  renderCsvReview();
+});
+csvErrorsOnly.addEventListener("change", () => {
+  csvPage = 0;
+  renderCsvReview();
+});
+csvPrevious.addEventListener("click", () => {
+  csvPage--;
+  renderCsvReview();
+});
+csvNext.addEventListener("click", () => {
+  csvPage++;
+  renderCsvReview();
+});
+document.querySelector("#csv-shortcuts").addEventListener("click", () => csvShortcuts.showModal());
+document.addEventListener("keydown", (event) => {
+  if (event.repeat || event.isComposing || csvShortcuts.open) return;
+  if (event.key === "?" && !event.target.matches("input, textarea, select")) {
+    csvShortcuts.showModal();
+    return;
+  }
+  if (!event.ctrlKey && !event.metaKey) return;
+  switch (event.key.toLowerCase()) {
+    case "n":
+      if (csvInput.disabled) return;
+      event.preventDefault();
+      csvInput.click();
+      break;
+    case "f":
+      if (csvReview.hidden || csvReview.disabled) return;
+      event.preventDefault();
+      csvSearch.focus();
+      csvSearch.select();
+      break;
+    case "s":
+      event.preventDefault();
+      if (!csvQueue.disabled) csvQueue.click();
+      else if (csvEditsPending || csvReview.hidden) csvValidate.click();
+      break;
+  }
+});
 
 async function requestCsvValidation(options) {
   const response = await authorizedFetch("/api/v1/tools/weighbridge/validate", {
@@ -237,7 +367,10 @@ csvDownload.addEventListener("click", () => {
 
 csvInput.addEventListener("change", async () => {
   clearCsvValidation();
+  csvQueuedRows.clear();
+  csvErrorsOnly.checked = false;
   csvColumns.hidden = true;
+  csvColumns.disabled = false;
   csvValidate.disabled = true;
   csvColumnFields.replaceChildren();
   const file = csvInput.files[0];
@@ -279,12 +412,17 @@ csvInput.addEventListener("change", async () => {
   }
 });
 
-csvColumns.addEventListener("change", clearCsvValidation);
-csvValidate.addEventListener("click", async () => {
+csvColumns.addEventListener("change", () => {
   clearCsvValidation();
+  csvStatus.textContent = "Шинэ баганын тохиргоогоор мөрүүдийг шалгана уу.";
+});
+csvValidate.addEventListener("click", async () => {
+  csvQueue.disabled = true;
+  csvDownload.hidden = true;
   csvInput.disabled = true;
   csvValidate.disabled = true;
   csvColumns.disabled = true;
+  csvReview.disabled = true;
   try {
     const selects = [...csvColumnFields.querySelectorAll("select")];
     const mapping = Object.fromEntries(selects.map(({ name, value }) => [name, value]));
@@ -292,31 +430,43 @@ csvValidate.addEventListener("click", async () => {
     if (sources.some((source) => !source) || new Set(sources).size !== sources.length) {
       throw new Error("Талбар бүрд давхцахгүй багана сонгоно уу.");
     }
-    const body = await requestCsvValidation({ column_map: mapping });
+    const body = await requestCsvValidation({
+      column_map: mapping,
+      include_review_rows: true,
+      row_edits: Object.fromEntries(csvEdits),
+    });
     try { localStorage.setItem(csvPresetKey, JSON.stringify(mapping)); } catch {}
-    validatedRows = body.valid_rows;
-    const errors = body.error_rows;
-    const errorCount = new Set(errors.map(({ row_index }) => row_index)).size;
+    const errors = new Map();
+    for (const error of body.error_rows) {
+      const items = errors.get(error.row_index) ?? [];
+      items.push(error);
+      errors.set(error.row_index, items);
+    }
+    csvReviewRows = body.review_rows.map((row) => ({
+      ...row,
+      errors: errors.get(row.row_index) ?? [],
+    }));
+    validatedRows = csvReviewRows.filter(({ row_index, errors }) => !errors.length && !csvQueuedRows.has(row_index));
+    csvEditsPending = false;
+    const errorCount = errors.size;
     const batchTooLarge = validatedRows.length > 5000;
     csvQueue.disabled = validatedRows.length === 0 || batchTooLarge;
     csvStatus.textContent = `${validatedRows.length} зөв мөр · ${errorCount} алдаатай мөр.`;
     if (batchTooLarge) csvStatus.textContent += " CSV-г 5000 хүртэл зөв мөртэй хэсгүүдэд хуваана уу.";
     csvStatus.className = errorCount || batchTooLarge ? "mono" : "mono ok";
-    for (const error of errors.slice(0, 20)) {
-      const item = document.createElement("li");
-      item.textContent = `Мөр ${error.row_index} · ${error.column || "CSV"} · ${error.message}`;
-      csvErrors.append(item);
-    }
     csvErrorReport = body.error_csv_b64;
-    csvErrors.hidden = errorCount === 0;
     csvDownload.hidden = errorCount === 0;
+    if (csvReview.hidden || errorCount === 0) csvErrorsOnly.checked = errorCount > 0;
+    csvReview.hidden = false;
+    renderCsvReview();
   } catch (error) {
     csvStatus.textContent = String(error);
     csvStatus.className = "mono";
   } finally {
     csvInput.disabled = false;
     csvValidate.disabled = false;
-    csvColumns.disabled = false;
+    csvColumns.disabled = csvQueuedRows.size > 0;
+    csvReview.disabled = false;
   }
 });
 
@@ -325,23 +475,27 @@ csvQueue.addEventListener("click", async () => {
   csvInput.disabled = true;
   csvValidate.disabled = true;
   csvColumns.disabled = true;
+  csvReview.disabled = true;
   try {
     const db = window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
     await db.execute(
       "insert into weighbridge_outbox(id,payload_json,state,created_at_utc) values($1,$2,'QUEUED_LOCAL',$3)",
-      [crypto.randomUUID(), JSON.stringify({ rows: validatedRows }), new Date().toISOString()],
+      [crypto.randomUUID(), JSON.stringify({ rows: validatedRows.map(({ values }) => values) }), new Date().toISOString()],
     );
     csvStatus.textContent = `${validatedRows.length} мөр сервер рүү илгээх дараалалд хадгалагдлаа.`;
     csvStatus.className = "mono ok";
+    for (const { row_index } of validatedRows) csvQueuedRows.add(row_index);
     validatedRows = [];
+    renderCsvReview();
   } catch (error) {
     csvStatus.textContent = String(error);
     csvStatus.className = "mono";
     csvQueue.disabled = false;
   } finally {
     csvInput.disabled = false;
-    csvColumns.disabled = false;
+    csvColumns.disabled = csvQueuedRows.size > 0;
     csvValidate.disabled = false;
+    csvReview.disabled = false;
   }
 });
 

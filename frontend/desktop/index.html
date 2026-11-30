@@ -9,6 +9,7 @@
     <style>
       body{margin:0;background:#0b0f17;color:#edf2f7;font:16px system-ui;display:grid;place-items:center;min-height:100vh}main{width:min(760px,90vw);border:1px solid #2a3546;border-radius:12px;padding:32px;background:#111824}h1{font-size:40px;margin:8px 0}.tag{color:#f59e0b;font:12px monospace}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:28px}.card{padding:18px;border:1px solid #2a3546;border-radius:8px;background:#0b111a}.card strong{display:block;margin-bottom:8px}button,input{box-sizing:border-box;width:100%;padding:12px;border-radius:7px;border:1px solid #43516a;background:#111827;color:#fff;margin-top:8px}button{background:#d97706;border-color:#f59e0b;font-weight:800;cursor:pointer}button:disabled{opacity:.5}.mono{font:12px ui-monospace;overflow-wrap:anywhere;color:#b7c3d4}.ok{color:#4ade80}@media(max-width:560px){.grid{grid-template-columns:1fr}}
       #concession-map{height:260px;margin-top:12px}#outbox-status{white-space:pre-line}#sync-state[data-state="error-needs-action"]{color:#fca5a5}#sync-state[data-state="offline-local"]{color:#fbbf24}
+      :focus-visible{outline:3px solid #fcd34d;outline-offset:3px}input[type=checkbox]{width:auto}#csv-card{grid-column:1/-1}#csv-review label{display:block}#csv-review article{margin-top:12px;border:1px solid #43516a;padding:10px;border-radius:7px}.csv-edit-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin-top:8px}.csv-edit-fields input[aria-invalid=true]{border-color:#fca5a5}.csv-row-errors{color:#fca5a5}.csv-pages{display:flex;gap:8px;align-items:center}.csv-pages button{width:auto}dialog{color:#edf2f7;background:#111824;border:1px solid #43516a;border-radius:8px}
     </style>
   </head>
   <body>
@@ -19,7 +20,7 @@
       <div class="grid">
         <section class="card"><strong>Remote mobile approval</strong><button id="remote">QR/NFC challenge эхлүүлэх</button><div id="qr"></div><p id="challenge" class="mono">Хүлээж байна.</p></section>
         <section class="card"><strong>Password fallback</strong><input id="identifier" autocomplete="username" placeholder="Email / +976 phone"><input id="password" type="password" autocomplete="current-password" placeholder="Password"><button id="login">Нэвтрэх</button><p id="session" class="mono">Session үүсээгүй.</p></section>
-        <section class="card">
+        <section class="card" id="csv-card">
           <strong>Жинлүүрийн CSV</strong>
           <label for="csv">1. CSV файл сонгох</label>
           <input id="csv" type="file" accept=".csv,text/csv">
@@ -28,8 +29,20 @@
           <button id="validate-csv" type="button" disabled>3. Мөрүүдийг шалгах</button>
           <button id="queue-csv" type="button" disabled>4. Зөв мөрүүдийг дараалалд хадгалах</button>
           <p id="csv-status" class="mono" role="status">CSV файл сонгоно уу.</p>
-          <ul id="csv-errors" hidden></ul>
+          <fieldset id="csv-review" hidden>
+            <legend>Мөрийн хяналт</legend>
+            <label><input id="csv-errors-only" type="checkbox"> Зөвхөн алдаатай мөрүүд</label>
+            <label for="csv-search">Мөр, тасалбар, дугаар, лицензээр хайх</label>
+            <input id="csv-search" type="search">
+            <div id="csv-rows"></div>
+            <div class="csv-pages">
+              <button id="csv-prev" type="button">Өмнөх</button>
+              <output id="csv-page" aria-live="polite"></output>
+              <button id="csv-next" type="button">Дараах</button>
+            </div>
+          </fieldset>
           <button id="download-csv-errors" type="button" hidden>Алдааны CSV татах</button>
+          <button id="csv-shortcuts" type="button">Гарын товчлол</button>
         </section>
         <section class="card">
           <strong>Жинлэлтийн синк</strong>
@@ -51,6 +64,16 @@
         <p id="concession-status" class="mono" role="status"></p>
         <div id="concession-map" hidden></div>
       </section>
+      <dialog id="csv-shortcut-dialog" aria-labelledby="csv-shortcut-title">
+        <h2 id="csv-shortcut-title">Жинлэлтийн гарын товчлол</h2>
+        <ul>
+          <li><kbd>Ctrl+N</kbd> · CSV файл сонгох</li>
+          <li><kbd>Ctrl+F</kbd> · Мөр хайх</li>
+          <li><kbd>Ctrl+S</kbd> · Шалгах эсвэл шалгасан мөрийг хадгалах</li>
+          <li><kbd>?</kbd> · Товчлол харах</li>
+        </ul>
+        <form method="dialog"><button>Хаах</button></form>
+      </dialog>
     </main>
     <script src="stronghold.js"></script><script src="sql.js"></script><script src="http.js"></script><script src="qrcode.js"></script><script src="app.js"></script>
     <script type="module" src="concession-map.mjs"></script>
