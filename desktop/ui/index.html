@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="mn">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:8080 ws://127.0.0.1:8080 https: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+    <title>MineraProof Desktop</title>
+    <style>
+      body{margin:0;background:#0b0f17;color:#edf2f7;font:16px system-ui;display:grid;place-items:center;min-height:100vh}main{width:min(760px,90vw);border:1px solid #2a3546;border-radius:12px;padding:32px;background:#111824}h1{font-size:40px;margin:8px 0}.tag{color:#f59e0b;font:12px monospace}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:28px}.card{padding:18px;border:1px solid #2a3546;border-radius:8px;background:#0b111a}.card strong{display:block;margin-bottom:8px}button,input{box-sizing:border-box;width:100%;padding:12px;border-radius:7px;border:1px solid #43516a;background:#111827;color:#fff;margin-top:8px}button{background:#d97706;border-color:#f59e0b;font-weight:800;cursor:pointer}button:disabled{opacity:.5}.mono{font:12px ui-monospace;overflow-wrap:anywhere;color:#b7c3d4}.ok{color:#4ade80}@media(max-width:560px){.grid{grid-template-columns:1fr}}
+    </style>
+  </head>
+  <body>
+    <main>
+      <span class="tag">TAURI V2 · STRONGHOLD · SQLITE</span><h1>MineraProof Desktop</h1>
+      <p>60 секундийн ephemeral Ed25519 remote approval. Desktop private key зөвхөн challenge-ийн memory-д, session token Stronghold vault-д байна.</p>
+      <div class="card"><strong>Connection & encrypted vault</strong><input id="api" value="http://127.0.0.1:8080" aria-label="API base URL"><input id="vault-password" type="password" autocomplete="current-password" placeholder="Stronghold vault passphrase"></div>
+      <div class="grid">
+        <section class="card"><strong>Remote mobile approval</strong><button id="remote">QR/NFC challenge эхлүүлэх</button><div id="qr"></div><p id="challenge" class="mono">Хүлээж байна.</p></section>
+        <section class="card"><strong>Password fallback</strong><input id="identifier" autocomplete="username" placeholder="Email / +976 phone"><input id="password" type="password" autocomplete="current-password" placeholder="Password"><button id="login">Нэвтрэх</button><p id="session" class="mono">Session үүсээгүй.</p></section>
+        <section class="card">
+          <strong>Жинлүүрийн CSV</strong>
+          <label for="csv">1. CSV файл сонгох</label>
+          <input id="csv" type="file" accept=".csv,text/csv">
+          <button id="csv-template" type="button">CSV загвар татах</button>
+          <fieldset id="csv-columns" hidden><legend>2. Багана тааруулах</legend><div id="csv-column-fields"></div></fieldset>
+          <button id="validate-csv" type="button" disabled>3. Мөрүүдийг шалгах</button>
+          <button id="queue-csv" type="button" disabled>4. Зөв мөрүүдийг дараалалд хадгалах</button>
+          <p id="csv-status" class="mono" role="status">CSV файл сонгоно уу.</p>
+          <ul id="csv-errors" hidden></ul>
+          <button id="download-csv-errors" type="button" hidden>Алдааны CSV татах</button>
+        </section>
+        <section class="card"><strong>Offline sync · Submit</strong><button id="sync-outbox">4. Сервер рүү синк хийх</button><button id="outbox">Queue харах</button><span id="outbox-status" class="mono">SQLite outbox ачаалагдаагүй.</span></section>
+      </div>
+    </main>
+    <script src="stronghold.js"></script><script src="sql.js"></script><script src="http.js"></script><script src="qrcode.js"></script><script src="app.js"></script>
+  </body>
+</html>

@@ -198,6 +198,22 @@ export function RolePortal({ role }: { role: Role }) {
         {role === "CUSTOMS_BUYER" && (
           <BuyerWorkbench lotId={lotId} run={run} busy={busy} />
         )}
+        {["MINE_OPERATOR", "LAB_AUDITOR", "CUSTOMS_BUYER"].includes(role) && (
+          <Card title="Нийцлийн лавлах">
+            <form
+              className="form-stack"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const question = new FormData(event.currentTarget).get("compliance_question");
+                if (lotId) void run(`lots/${lotId}/compliance-question`, jsonRequest({ question }));
+              }}
+            >
+              <label htmlFor="compliance_question">Сонгосон багцын талаар асуух</label>
+              <textarea id="compliance_question" name="compliance_question" rows={3} required minLength={3} maxLength={2000} />
+              <button className="button primary" disabled={!lotId || busy}>Эх сурвалжаас хайх</button>
+            </form>
+          </Card>
+        )}
         {role === "SECURITY_ADMIN" && <AdminWorkbench run={run} busy={busy} />}
       </div>
       <section className="panel" style={{ marginTop: 20 }}>
@@ -234,6 +250,25 @@ function HumanResult({ result }: { result: unknown }) {
   if (result === null) return <p>Үйлдэл сонгоно уу.</p>;
   if (typeof result !== "object") return <p>{String(result)}</p>;
   const record = result as Record<string, unknown>;
+  if (record.decision_authority === false && Array.isArray(record.citations)) {
+    const citations = record.citations as { title: string; page_number: number | null }[];
+    return (
+      <div className="form-stack" role="status">
+        {record.status === "GROUNDED" && typeof record.answer === "string" ? (
+          <>
+            <p style={{ whiteSpace: "pre-wrap" }}>{record.answer}</p>
+            <strong>Эх сурвалж</strong>
+            <ul>
+              {citations.map((citation, index) => (
+                <li key={index}>{citation.title}{citation.page_number === null ? "" : ` · хуудас ${citation.page_number}`}</li>
+              ))}
+            </ul>
+            <p className="muted">Экспортын шийдвэрийг эрх бүхий хэрэглэгч баталгаажуулна.</p>
+          </>
+        ) : <p>Эх сурвалжаас хариулах хангалттай баримт олдсонгүй.</p>}
+      </div>
+    );
+  }
   const code = typeof record.code === "string" ? record.code : null;
   const items = Array.isArray(record.items) ? record.items : null;
   return (
@@ -419,10 +454,10 @@ function MineWorkbench({
           <Field
             name="net_weight_t"
             label="Цэвэр жин (тонн)"
-            placeholder="22.3500"
-            type="number"
-            step="0.0001"
-            min="0.0001"
+            placeholder="22.350"
+            inputMode="decimal"
+            pattern={String.raw`(?:[1-9][0-9]*(?:\.[0-9]{1,3})?|0\.(?=[0-9]{0,2}[1-9])[0-9]{1,3})`}
+            title="Тэгээс их тоо, аравтын бутархай 3 хүртэл оронтой"
           />
           <Field name="seal_uid_ntag424" label="NTAG UID" required={false} />
           <div className="field">

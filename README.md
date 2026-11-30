@@ -18,7 +18,6 @@ No production records or credentials are embedded in source. Synthetic fixtures 
 Requirements for the bundled launcher: Docker Compose, `curl`, `openssl`, and `unzip`. Host-side development additionally needs Node 24+, Rust 1.100+, and Python 3.12+.
 
 ```bash
-cp .env.example .env
 ./mineraproof up
 ```
 
@@ -34,25 +33,32 @@ Useful launcher commands:
 ./mineraproof down
 ```
 
-For host-side development, run components in separate terminals:
+For host-side development, run `./mineraproof env` and start the local database:
+
+```bash
+docker compose --env-file .env -f infra/compose.yaml up -d --wait postgres
+```
+
+Run components in separate terminals:
 
 ```bash
 make dev-api
 make dev-parser
 make dev-ai
 make dev-web
-make dev-anchor
 ```
 
-The isolated in-memory demo store is available only when explicitly setting `APP_MODE=demo`; it is not used by the production launcher and is not a substitute for PostgreSQL.
+`make dev-api` reads the local `.env` and uses the host ports for PostgreSQL, the parser, and the AI service. Exported environment variables can override those defaults. Use `make dev-api-demo` for a disposable in-memory API. Run either the host processes or the full Compose stack when using the default ports.
+
+`make dev-anchor` requires `DATABASE_DIRECT_URL` and funded chain credentials in the process environment.
 
 For the container stack, supply `.env` and run:
 
 ```bash
-docker compose -f infra/compose.yaml up --build
+docker compose --env-file .env -f infra/compose.yaml up --build
 ```
 
-Enable the credential-gated Alloy relayer with `docker compose -f infra/compose.yaml --profile anchor up --build` after supplying the chain variables from `.env.example`.
+Enable the credential-gated Alloy relayer with `docker compose --env-file .env -f infra/compose.yaml --profile anchor up --build` after supplying the chain variables from `.env.example`.
 
 ## Secret boundary
 

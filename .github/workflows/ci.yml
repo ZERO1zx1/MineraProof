@@ -39,6 +39,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install -e 'backend/doc-parser[test]'
       - run: pytest backend/doc-parser/tests
+      - run: PYTHONPATH=backend/ai-assistant pytest backend/ai-assistant/tests
       - run: python -m compileall -q backend/doc-parser/app backend/ai-assistant/app
 
   mobile:

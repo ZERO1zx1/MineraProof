@@ -13,11 +13,12 @@ This is the evidence map for the v9.1 context. “External gate” means code is
 | `<200B` COSE Base45 QR | Complete | Deterministic CBOR/COSE `alg=-19`, size gates, RFC 9285 and tamper tests, rendered mobile QR |
 | Passive NTAG 424 DNA SUN | Complete in software; hardware gate | Encrypted provisioning, NXP vector, CMAC/counter/lot binding, NFC parser; real programmed tag remains |
 | Driver GPS online/offline | Complete in software; hardware gate | Android foreground service, 10s/25m policy, signed local-first checkpoints, FIFO drain |
-| Desktop passwordless mobile approval | Complete in software; target-OS gate | Local QR, 3-digit code, 60s handshake, biometric mobile signature, single-use ticket, Stronghold session |
-| Desktop weighbridge import | Complete for CSV flow; hardware gate | Gateway parser endpoint, validator, atomic SQLite outbox; RS-232 device integration remains optional |
+| Desktop passwordless mobile approval | Implemented; target-OS and phone validation pending | Local QR, 3-digit code, 60s server handshake, biometric mobile signature, single-use ticket, Stronghold session |
+| Desktop weighbridge import | File → Map → Validate → Queue → Sync implemented | Tauri UI, saved column layouts, parser row errors and error CSV, SQLite outbox; inline row correction and the full desktop sync UI remain |
 | Public passport, PDF verifier, MapLibre | Complete | Public DTO, camera scan, Web Worker verifier, MapLibre v6 WGS84 polygon |
 | Zero raw JSON primary UX | Complete | Structured result cards; technical/EPCIS JSON only inside collapsed disclosure |
 | Lab AI with human-in-the-loop | Complete; provider gate | PDF validation, Gemini schema extraction, draft hash/sign endpoints, no AI signing key |
+| Cited compliance Q&A | Implemented; provider gate | Lot access check, minimal evidence flags, Gemini File Search, source titles and page numbers, insufficient-evidence response |
 | I-REC, contracts, milestones, Export Gate | Complete | PostgreSQL domain tables and role endpoints/workbenches |
 | Seven-column immutable audit | Complete | Advisory-lock append, immutability triggers, verification/export and admin UI |
 | Event-driven chain anchor/reorg | Complete; deployment gate | Solidity contract, Alloy worker, confirmation FSM, reorg tests |
@@ -33,6 +34,21 @@ This is the evidence map for the v9.1 context. “External gate” means code is
 5. BNB/opBNB testnet deployment and role grant.
 
 No item in this section can be truthfully completed by substituting mock credentials, simulated hardware, or a fake live deployment.
+
+## v9.1 comparison follow-up
+
+The November 29 master ZIP has 56 documents. Before the implementation pass,
+46 matched the workspace byte for byte. The other ten were Readme files with
+local changes. The archive remains the requirements reference.
+
+| Remaining work | Evidence or dependency |
+|---|---|
+| Desktop architecture | The archive calls for a shared Next.js static export. Tauri uses the maintained `desktop/ui/` assets in both dev and release. The web portal uses server-side session routes, so sharing the portal requires an explicit client boundary. |
+| Desktop operator UX | Inline CSV row correction, keyboard shortcuts, a full five-state sync bar, and target OS packaging and interaction tests remain. |
+| Assay review | The provider returns bounding boxes. The portal exposes their values, but a PDF page overlay and provider-side calibrated verification remain. |
+| Messenger | Lot messages and escalation exist. Live Supabase Realtime subscriptions are still missing. |
+| Cross-language QA | Rust/TypeScript/Dart have individual tests. The archive's shared deterministic CBOR and Wycheproof CI vectors are not fully wired. |
+| Live compliance checks | Populate and configure the Gemini File Search corpus and exercise it with approved test data. The local test verifies response handling using a provider stub. |
 
 ## Build artifact
 

@@ -24,6 +24,7 @@ WORKDIR /app
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/frontend ./frontend
+RUN chmod a+r /app/package.json /app/package-lock.json && chmod -R a+rX /app/frontend
 USER node
 EXPOSE 3000
 CMD ["npm", "--workspace", "frontend", "run", "start"]

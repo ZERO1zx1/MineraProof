@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     Json,
     extract::{Multipart, Path, Query, State},
@@ -67,6 +69,10 @@ pub(crate) async fn qr_trust(
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct WeighbridgeCsvRequest {
     csv_text: String,
+    #[serde(default)]
+    inspect_headers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    column_map: Option<BTreeMap<String, String>>,
 }
 
 pub(crate) async fn validate_weighbridge_csv(
@@ -692,6 +698,81 @@ pub(crate) async fn attach_energy(
         )
         .await?,
     ))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ComplianceRequest {
+    question: String,
+}
+
+pub(crate) async fn compliance_question(
+    State(state): State<AppState>,
+    Path(lot_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<ComplianceRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = authorize(
+        &headers,
+        &state,
+        &[
+            UserRole::MineOperator,
+            UserRole::LabAuditor,
+            UserRole::CustomsBuyer,
+        ],
+    )?;
+    let question = request.question.trim();
+    if !(3..=2000).contains(&question.chars().count()) {
+        return Err(ApiError::unprocessable("INVALID_COMPLIANCE_QUESTION"));
+    }
+    let pool = require_pool(&state)?;
+    let lot = postgres::get_lot(pool, lot_id, &auth).await?;
+    let snapshot = json!({
+        "status": lot["status"],
+        "effective_revision": lot["effective_revision"],
+        "completed_milestones": lot["completed_milestones"],
+        "total_milestones": lot["total_milestones"],
+        "has_verified_assay": lot["lab_pdf_sha256"].is_string(),
+        "has_irec": lot["irec_cert_id"].is_string(),
+        "has_anchor": lot["anchor_tx_hash"].is_string(),
+        "is_synthetic": lot["is_synthetic"],
+    });
+    let ai_url = state.config.ai_assistant_url.as_deref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AI_NOT_CONFIGURED",
+            Value::Null,
+        )
+    })?;
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/internal/compliance-question",
+            ai_url.trim_end_matches('/')
+        ))
+        .json(&json!({"question": question, "lot_context": snapshot}))
+        .timeout(std::time::Duration::from_secs(55))
+        .send()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "AI_UNAVAILABLE", Value::Null))?;
+    let status = response.status();
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "INVALID_AI_RESPONSE", Value::Null))?;
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        let code = match body["detail"]["code"].as_str() {
+            Some("COMPLIANCE_CORPUS_NOT_CONFIGURED") => "COMPLIANCE_CORPUS_NOT_CONFIGURED",
+            _ => "AI_NOT_CONFIGURED",
+        };
+        return Err(ApiError::new(status, code, Value::Null));
+    }
+    if !status.is_success() {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "COMPLIANCE_PROVIDER_UNAVAILABLE",
+            Value::Null,
+        ));
+    }
+    Ok(Json(body))
 }
 
 pub(crate) async fn assay_parse(

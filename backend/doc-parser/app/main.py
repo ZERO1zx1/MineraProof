@@ -40,6 +40,8 @@ class PdfValidation(BaseModel):
 
 class CsvPayload(BaseModel):
     csv_text: str
+    inspect_headers: bool = False
+    column_map: dict[str, str] | None = None
 
 
 class EpcisPayload(BaseModel):
@@ -113,15 +115,45 @@ async def validate_pdf(file: Annotated[UploadFile, File()]) -> PdfValidation:
 
 @app.post("/internal/validate-weighbridge-csv")
 def validate_weighbridge_csv(payload: CsvPayload) -> dict[str, Any]:
-    source = io.StringIO(payload.csv_text, newline="")
-    reader = csv.DictReader(source)
-    if reader.fieldnames is None or any(column not in reader.fieldnames for column in REQUIRED_CSV_COLUMNS):
+    source = io.StringIO(payload.csv_text.removeprefix("\ufeff"), newline="")
+    reader = csv.reader(source, strict=True)
+    try:
+        columns = next(reader, [])
+    except csv.Error as error:
+        raise HTTPException(422, detail={"code": "INVALID_CSV_HEADER"}) from error
+    if not columns or any(not column.strip() for column in columns) or len(set(columns)) != len(columns):
+        raise HTTPException(422, detail={"code": "INVALID_CSV_HEADER"})
+    if payload.inspect_headers:
+        return {"columns": columns, "required_columns": REQUIRED_CSV_COLUMNS}
+
+    mapping = payload.column_map
+    if mapping is None:
+        mapping = {name: name for name in REQUIRED_CSV_COLUMNS}
+    if set(mapping) != set(REQUIRED_CSV_COLUMNS) or len(set(mapping.values())) != len(mapping):
+        raise HTTPException(422, detail={"code": "INVALID_CSV_COLUMN_MAP"})
+    if any(column not in columns for column in mapping.values()):
         raise HTTPException(422, detail={"code": "MISSING_REQUIRED_COLUMNS", "required": REQUIRED_CSV_COLUMNS})
+    indexes = {name: columns.index(column) for name, column in mapping.items()}
 
     valid_rows: list[dict[str, str]] = []
     errors: list[dict[str, Any]] = []
-    for row_index, row in enumerate(reader, start=2):
+    while True:
+        row_index = reader.line_num + 1
+        try:
+            values = next(reader)
+        except StopIteration:
+            break
+        except csv.Error as error:
+            raise HTTPException(422, detail={"code": "INVALID_CSV_ROW", "row_index": row_index}) from error
+        if not values:
+            continue
+        if len(values) != len(columns):
+            errors.append({"row_index": row_index, "column": "", "code": "CSV_COLUMN_COUNT_MISMATCH", "message": "Row must have the same number of columns as the header"})
+            continue
+        row = {name: values[index].strip() for name, index in indexes.items()}
         row_errors: list[tuple[str, str, str]] = []
+        if not 1 <= len(row["ticket_no"]) <= 64:
+            row_errors.append(("ticket_no", "INVALID_TICKET_NO", "Ticket number must contain 1 to 64 characters"))
         try:
             gross, tare, net = (parse_mass_kg(row[name]) for name in ("gross_kg", "tare_kg", "net_kg"))
             if gross <= tare:
@@ -130,7 +162,7 @@ def validate_weighbridge_csv(payload: CsvPayload) -> dict[str, Any]:
                 row_errors.append(("net_kg", "INVALID_WEIGHT", "Net weight must be positive"))
             if abs((gross - tare) - net) > Decimal("1"):
                 row_errors.append(("net_kg", "MASS_BALANCE_MISMATCH", "gross - tare must equal net within 1 kg"))
-        except (KeyError, TypeError, ValueError):
+        except ValueError:
             row_errors.append(("gross_kg", "INVALID_WEIGHT", "Weights must be finite decimal values"))
         if not MN_PLATE.fullmatch(row.get("truck_plate", "").upper()):
             row_errors.append(("truck_plate", "INVALID_MN_PLATE", "Invalid Mongolian vehicle plate"))

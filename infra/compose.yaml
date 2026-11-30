@@ -6,12 +6,12 @@ services:
     environment:
       POSTGRES_DB: mineraproof
       POSTGRES_USER: mineraproof
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only-change-me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./mineraproof env first}
     ports: ["127.0.0.1:54322:5432"]
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mineraproof -d mineraproof"]
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -w -h postgres -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -Atqc 'select 1' >/dev/null"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -25,7 +25,7 @@ services:
         required: false
     environment:
       API_BIND: 0.0.0.0:8080
-      DATABASE_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:-local-only-change-me}@postgres:5432/mineraproof
+      DATABASE_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:?Run ./mineraproof env first}@postgres:5432/mineraproof
       AI_ASSISTANT_URL: http://ai-assistant:8091
       DOC_PARSER_URL: http://doc-parser:8090
     ports: ["127.0.0.1:8080:8080"]
@@ -41,7 +41,7 @@ services:
       - path: ../.env
         required: true
     environment:
-      DATABASE_DIRECT_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:-local-only-change-me}@postgres:5432/mineraproof
+      DATABASE_DIRECT_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:?Run ./mineraproof env first}@postgres:5432/mineraproof
     depends_on:
       postgres: { condition: service_healthy }
     restart: unless-stopped
@@ -58,9 +58,11 @@ services:
     build:
       context: ..
       dockerfile: backend/ai-assistant/Dockerfile
-    env_file:
-      - path: ../.env
-        required: false
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_EXTRACTION_MODEL: ${GEMINI_EXTRACTION_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_COMPLIANCE_MODEL: ${GEMINI_COMPLIANCE_MODEL:-gemini-4-hydrogen}
+      GEMINI_COMPLIANCE_FILE_SEARCH_STORE: ${GEMINI_COMPLIANCE_FILE_SEARCH_STORE:-}
     ports: ["127.0.0.1:8091:8091"]
     read_only: true
     tmpfs: ["/tmp:size=64m"]
@@ -75,7 +77,6 @@ services:
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:-}
     environment:
       API_BASE_URL: http://api:8080
-      NEXT_PUBLIC_API_BASE_URL: http://localhost:8080
     ports: ["127.0.0.1:3000:3000"]
     depends_on: [api]
     restart: unless-stopped

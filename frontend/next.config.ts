@@ -5,6 +5,16 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   async headers() {
+    const api = new URL(
+      process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8080",
+    );
+    const localHttp =
+      api.protocol === "http:" &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(api.hostname);
+    const connectSources = ["'self'", "https://challenges.cloudflare.com"];
+    if (localHttp || api.protocol === "https:") {
+      connectSources.push(`${localHttp ? "ws" : "wss"}://${api.host}`);
+    }
     const csp = [
       "default-src 'self'",
       "base-uri 'self'",
@@ -15,10 +25,10 @@ const nextConfig: NextConfig = {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self' https://challenges.cloudflare.com",
+      `connect-src ${connectSources.join(" ")}`,
       "frame-src https://challenges.cloudflare.com",
       "worker-src 'self' blob:",
-      "upgrade-insecure-requests",
+      ...(localHttp ? [] : ["upgrade-insecure-requests"]),
     ].join("; ");
     return [
       {

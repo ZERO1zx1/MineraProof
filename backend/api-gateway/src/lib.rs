@@ -8,7 +8,7 @@ use std::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::{ConnectInfo, Path, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -320,7 +320,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v1/admin/ntag-tags", post(domain::provision_ntag))
         .route(
             "/api/v1/tools/weighbridge/validate",
-            post(domain::validate_weighbridge_csv),
+            post(domain::validate_weighbridge_csv).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
         )
         .route(
             "/api/v1/tools/weighbridge/import",
@@ -328,6 +328,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/v1/lots", post(create_lot).get(list_lots))
         .route("/api/v1/lots/{id}", get(get_lot))
+        .route(
+            "/api/v1/lots/{id}/compliance-question",
+            post(domain::compliance_question).layer(DefaultBodyLimit::max(24 * 1024)),
+        )
         .route(
             "/api/v1/lots/{id}/contract",
             post(domain::create_contract).get(domain::get_contract),

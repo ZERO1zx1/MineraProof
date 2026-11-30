@@ -1,4 +1,4 @@
-.PHONY: setup check dev-api dev-web dev-parser dev-ai dev-anchor
+.PHONY: setup check dev-api dev-api-demo dev-web dev-parser dev-ai dev-anchor
 
 setup:
 	npm install
@@ -13,9 +13,13 @@ check:
 	npm run lint
 	npm audit --audit-level=high
 	.venv/bin/pytest backend/doc-parser/tests
+	PYTHONPATH=backend/ai-assistant .venv/bin/pytest backend/ai-assistant/tests
 
 dev-api:
-	cargo run -p mineraproof-api-gateway
+	node scripts/dev-api.mjs
+
+dev-api-demo:
+	env -u DATABASE_URL APP_MODE=demo API_BIND=127.0.0.1:8080 cargo run -p mineraproof-api-gateway
 
 dev-web:
 	npm run dev

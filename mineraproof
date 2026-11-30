@@ -88,6 +88,7 @@ generate_env() {
     printf 'GEMINI_API_KEY=\n'
     printf 'GEMINI_EXTRACTION_MODEL=gemini-3.5-flash-lite\n'
     printf 'GEMINI_COMPLIANCE_MODEL=gemini-4-hydrogen\n'
+    printf 'GEMINI_COMPLIANCE_FILE_SEARCH_STORE=\n'
     printf 'AI_ASSISTANT_URL=http://ai-assistant:8091\n'
     printf 'DOC_PARSER_URL=http://doc-parser:8090\n'
     printf 'CHAIN_RPC_URL=\nCHAIN_ANCHOR_PRIVATE_KEY=\nCHAIN_ANCHOR_CONTRACT_ADDRESS=\nCHAIN_CONFIRMATIONS=4\n'
@@ -110,13 +111,21 @@ check_endpoint() {
 wait_until_ready() {
   local attempt
   for attempt in $(seq 1 90); do
-    if check_endpoint API http://127.0.0.1:8080/healthz >/dev/null 2>&1 \
-      && check_endpoint Web http://127.0.0.1:3000/ >/dev/null 2>&1; then
+    if check_stack >/dev/null 2>&1; then
       return 0
     fi
     sleep 2
   done
   return 1
+}
+
+check_stack() {
+  local status=0
+  check_endpoint API http://127.0.0.1:8080/healthz || status=1
+  check_endpoint Web http://127.0.0.1:3000/ || status=1
+  check_endpoint Parser http://127.0.0.1:8090/healthz || status=1
+  check_endpoint AI http://127.0.0.1:8091/healthz || status=1
+  return "$status"
 }
 
 command="${1:-}"
@@ -133,7 +142,7 @@ case "$command" in
     if wait_until_ready; then
       printf '\nMineraProof is ready: http://127.0.0.1:3000\n'
       printf 'Initial setup:          http://127.0.0.1:3000/setup\n'
-      printf 'Bootstrap token:        %s\n' "$(env_value BOOTSTRAP_TOKEN)"
+      printf 'Read bootstrap token:  ./mineraproof token\n'
     else
       printf 'Services started, but the HTTP readiness check timed out. Run ./mineraproof logs.\n' >&2
       compose ps
@@ -155,10 +164,7 @@ case "$command" in
     require_command curl
     [[ -f "$ENV_FILE" ]] || { printf 'Run ./mineraproof up first.\n' >&2; exit 1; }
     compose ps
-    check_endpoint API http://127.0.0.1:8080/healthz || true
-    check_endpoint Web http://127.0.0.1:3000/ || true
-    check_endpoint Parser http://127.0.0.1:8090/healthz || true
-    check_endpoint AI http://127.0.0.1:8091/healthz || true
+    check_stack
     ;;
   token)
     [[ -f "$ENV_FILE" ]] || { printf 'Run ./mineraproof env first.\n' >&2; exit 1; }

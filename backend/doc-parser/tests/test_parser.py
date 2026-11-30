@@ -46,6 +46,27 @@ def test_weighbridge_rejects_exponents_and_excess_precision():
     assert all(error["code"] == "INVALID_WEIGHT" for error in response.json()["error_rows"])
 
 
+def test_weighbridge_inspects_and_maps_site_columns():
+    url = "/internal/validate-weighbridge-csv"
+    source = "\ufeffPlate,Ticket,Total,Tare,Net,Time,Licence\n1234УБА,T-1,22000,8000,14000,2026-11-29T10:00:00Z,MV-123456\n1234УБА,T-2\n"
+    header_response = client.post(url, json={"csv_text": source, "inspect_headers": True})
+    assert header_response.status_code == 200
+    header = header_response.json()
+    assert header["columns"][:2] == ["Plate", "Ticket"]
+    mapping = dict(zip(header["required_columns"], ["Ticket", "Plate", "Total", "Tare", "Net", "Time", "Licence"]))
+
+    result = client.post(url, json={"csv_text": source, "column_map": mapping})
+    assert result.status_code == 200
+    assert result.json()["valid_rows"][0]["ticket_no"] == "T-1"
+    assert result.json()["error_rows"][0]["row_index"] == 3
+    assert result.json()["error_rows"][0]["code"] == "CSV_COLUMN_COUNT_MISMATCH"
+
+    mapping["tare_kg"] = "Total"
+    result = client.post(url, json={"csv_text": source, "column_map": mapping})
+    assert result.status_code == 422
+    assert result.json()["detail"]["code"] == "INVALID_CSV_COLUMN_MAP"
+
+
 def test_epcis_never_invents_live_data():
     response = client.post(
         "/internal/export-epcis",

@@ -7,7 +7,7 @@ RUN --mount=type=secret,id=custom_ca,required=false \
       cat /etc/ssl/certs/ca-certificates.crt /run/secrets/custom_ca > /tmp/ca-bundle.crt; \
       export PIP_CERT=/tmp/ca-bundle.crt REQUESTS_CA_BUNDLE=/tmp/ca-bundle.crt; \
     fi && \
-    pip install --no-cache-dir .
+    pip install --no-cache-dir . && chmod -R a+rX /app
 USER 65532:65532
 EXPOSE 8090
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8090", "--no-server-header"]

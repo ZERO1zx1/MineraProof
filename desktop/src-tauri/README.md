@@ -1,5 +1,7 @@
 # `desktop/src-tauri/` — Tauri v2 Production & Operator UX Spec (Pool 7 · v7.0)
 
+The current Tauri app embeds the maintained source in `desktop/ui/` for both development and release. From the repository root, check it with `cargo check --manifest-path desktop/src-tauri/Cargo.toml`.
+
 ## 1. Tauri v2 SQLite, Stronghold & IPC Security
 - **`tauri-plugin-sql` (SQLite):** NEVER send separate JS `BEGIN`/`COMMIT` calls across the 10-connection `sqlx` pool (`SQLITE_BUSY` bug) — bundle atomic SQL or use Rust `#[tauri::command]` with `sqlx::Transaction` ([plugins-workspace#886](https://github.com/tauri-apps/plugins-workspace/issues/886)). Cap WAL memory with `PRAGMA cache_size = -2000;` and periodic `PRAGMA wal_checkpoint(TRUNCATE);`.
 - **`tauri-plugin-stronghold`:** Add `[profile.dev.package.scrypt] opt-level = 3` in `Cargo.toml`; ALWAYS call `await stronghold.save()` to flush `vault.hold` to disk; keep Ed25519 keys inside vault procedures ([Tauri Stronghold](https://v2.tauri.app/plugin/stronghold/)).

@@ -4,9 +4,7 @@
   "version": "0.1.0",
   "identifier": "mn.mineraproof.desktop",
   "build": {
-    "beforeDevCommand": "npm --workspace frontend run dev",
-    "devUrl": "http://localhost:3000",
-    "frontendDist": "../dist"
+    "frontendDist": "../ui"
   },
   "app": {
     "withGlobalTauri": true,
