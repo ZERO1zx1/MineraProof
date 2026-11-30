@@ -139,7 +139,7 @@ case "$command" in
       docker compose -f "$ROOT_DIR/infra/compose.demo.yaml" up --build --detach
       for attempt in $(seq 1 45); do
         if check_endpoint DemoAPI http://127.0.0.1:18080/api/v1/public/passport/MN-CU-2026-0001 >/dev/null 2>&1 \
-          && check_endpoint DemoWeb http://127.0.0.1:13000/ >/dev/null 2>&1; then
+          && check_endpoint DemoWeb http://127.0.0.1:13000/api/public/passport/MN-CU-2026-0001 >/dev/null 2>&1; then
           printf 'Synthetic passport: http://127.0.0.1:13000/passport/MN-CU-2026-0001\n'
           exit 0
         fi

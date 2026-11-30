@@ -1,6 +1,6 @@
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8080"
-).replace(/\/$/, "");
+import "server-only";
+
+import { API_ORIGIN } from "@/lib/server-api";
 
 export class ApiError extends Error {
   constructor(
@@ -16,10 +16,11 @@ export async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${API_ORIGIN}${path}`, {
     ...init,
     headers: { Accept: "application/json", ...init.headers },
-    cache: init.method && init.method !== "GET" ? "no-store" : "no-store",
+    cache: "no-store",
+    signal: init.signal ?? AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({ code: "HTTP_ERROR" }));
