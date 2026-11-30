@@ -14,7 +14,7 @@ This is the evidence map for the v9.1 context. “External gate” means code is
 | Passive NTAG 424 DNA SUN | Complete in software; hardware gate | Encrypted provisioning, NXP vector, CMAC/counter/lot binding, NFC parser; real programmed tag remains |
 | Driver GPS online/offline | Complete in software; hardware gate | Android foreground service, 10s/25m policy, signed local-first checkpoints, FIFO drain |
 | Desktop passwordless mobile approval | Implemented; target-OS and phone validation pending | Local QR, 3-digit code, 60s server handshake, biometric mobile signature, single-use ticket, Stronghold session |
-| Desktop weighbridge import | File → Map → Validate → Queue → Sync implemented | Tauri UI, saved column layouts, parser row errors and error CSV, SQLite outbox; inline row correction and the full desktop sync UI remain |
+| Desktop weighbridge import | File → Map → Validate → Queue → Sync implemented | Tauri UI, saved column layouts, inline correction, row filters, error CSV, SQLite outbox and five-state sync |
 | Public passport, PDF verifier, MapLibre | Complete | Public DTO, camera scan, Web Worker verifier, MapLibre v6 WGS84 polygon |
 | Zero raw JSON primary UX | Complete | Structured result cards; technical/EPCIS JSON only inside collapsed disclosure |
 | Lab AI with human-in-the-loop | Complete; provider gate | PDF validation, Gemini schema extraction, draft hash/sign endpoints, no AI signing key |
@@ -44,10 +44,10 @@ local changes. The archive remains the requirements reference.
 | Remaining work | Evidence or dependency |
 |---|---|
 | Desktop architecture | The frontend workspace builds the Tauri app into `desktop/dist` with local MapLibre assets. The archive's shared Next.js route export remains a separate architecture change because the web portal uses server-side session routes. |
-| Desktop operator UX | Public concession map and five-state CSV sync are implemented. Inline CSV row correction, keyboard shortcuts, and installer and target-OS interaction tests remain. |
+| Desktop operator UX | Public concession map, five-state CSV sync, inline correction, search and keyboard shortcuts are implemented. Installer and physical-device interaction tests remain. |
 | Assay review | The portal renders the selected PDF and its Gemini field boxes. An edited value or unit clears that field's citation before signing. Provider-side calibrated verification remains. |
 | Messenger | Lot messages and escalation exist. Live Supabase Realtime subscriptions are still missing. |
-| Cross-language QA | Rust/TypeScript/Dart have individual tests. The archive's shared deterministic CBOR and Wycheproof CI vectors are not fully wired. |
+| Cross-language QA | Rust, TypeScript and Dart use the same JCS and deterministic CBOR vectors in CI. The gateway's strict Rust Ed25519 verifier runs the pinned Wycheproof corpus. |
 | Live compliance checks | Populate and configure the Gemini File Search corpus and exercise it with approved test data. The local test verifies response handling using a provider stub. |
 
 ## Build artifact

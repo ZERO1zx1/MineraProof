@@ -17,3 +17,6 @@ sha2.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
 
+[dev-dependencies]
+cbor2 = "=1.2.0"
+
