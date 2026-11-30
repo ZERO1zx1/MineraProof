@@ -1,0 +1,36 @@
+name: mineraproof_mobile
+description: Offline-first field and driver client for MineraProof.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  c2pa_codec: ^0.1.0-dev.1
+  qr_flutter: ^4.1.0
+  cryptography: ^2.7.0
+  drift: ^2.35.4
+  drift_flutter: ^0.3.1
+  flutter_secure_storage: ^11.2.0
+  geolocator: ^14.1.2
+  http: ^1.6.0
+  json_canonicalizer: ^1.1.0
+  mobile_scanner: ^7.5.0
+  nfc_manager: ^4.4.0
+  nfc_manager_ndef: ^1.1.0
+  path_provider: ^2.1.5
+  uuid: ^4.5.2
+
+dev_dependencies:
+  build_runner: ^2.10.4
+  drift_dev: ^2.35.3
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+

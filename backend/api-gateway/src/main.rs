@@ -1,0 +1,135 @@
+use std::env;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mineraproof_api_gateway::{ApiConfig, AppState, app, run_notification_worker};
+use sqlx::postgres::PgPoolOptions;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
+
+    let bind = env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
+    let allowed_origins = env::var("CORS_ALLOWED_ORIGINS")
+        .ok()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|origin| !origin.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|origins| !origins.is_empty())
+        .unwrap_or_else(|| ApiConfig::default().allowed_origins);
+    let config = ApiConfig {
+        demo_mode: env::var("APP_MODE").unwrap_or_else(|_| "production".to_owned()) == "demo",
+        trust_proxy_headers: env::var("TRUST_PROXY_HEADERS")
+            .is_ok_and(|value| value.eq_ignore_ascii_case("true")),
+        allowed_origins,
+        jwt_public_key_pem: read_pem_env(
+            "JWT_ED25519_PUBLIC_KEY_PEM",
+            "JWT_ED25519_PUBLIC_KEY_PEM_B64",
+        )?,
+        jwt_private_key_pem: read_pem_env(
+            "JWT_ED25519_PRIVATE_KEY_PEM",
+            "JWT_ED25519_PRIVATE_KEY_PEM_B64",
+        )?,
+        jwt_issuer: env::var("JWT_ISSUER").unwrap_or_else(|_| "mineraproof".to_owned()),
+        jwt_audience: env::var("JWT_AUDIENCE").unwrap_or_else(|_| "mineraproof-clients".to_owned()),
+        kms_kek: env::var("KMS_KEK_SECRET")
+            .ok()
+            .map(|value| decode_32_byte_secret(&value))
+            .transpose()?,
+        bootstrap_token: env::var("BOOTSTRAP_TOKEN").ok(),
+        otp_pepper: env::var("OTP_PEPPER").ok(),
+        turnstile_secret: env::var("TURNSTILE_SECRET_KEY").ok(),
+        resend_api_key: env::var("RESEND_API_KEY").ok(),
+        resend_from: env::var("RESEND_FROM").ok(),
+        sendsms_api_key: env::var("SENDSMS_MN_API_KEY")
+            .or_else(|_| env::var("SENDSMS_API_KEY"))
+            .ok(),
+        sendsms_token: env::var("SENDSMS_MN_TOKEN")
+            .or_else(|_| env::var("SENDSMS_TOKEN"))
+            .ok(),
+        ai_assistant_url: env::var("AI_ASSISTANT_URL").ok(),
+        doc_parser_url: env::var("DOC_PARSER_URL").ok(),
+    };
+    if !config.demo_mode && config.jwt_public_key_pem.is_none() {
+        anyhow::bail!("JWT_ED25519_PUBLIC_KEY_PEM is required when APP_MODE is not demo");
+    }
+    if !config.demo_mode && config.kms_kek.is_none() {
+        anyhow::bail!("KMS_KEK_SECRET is required when APP_MODE is not demo");
+    }
+    if !config.demo_mode && config.jwt_private_key_pem.is_none() {
+        anyhow::bail!("JWT_ED25519_PRIVATE_KEY_PEM is required when APP_MODE is not demo");
+    }
+    if !config.demo_mode && config.otp_pepper.is_none() {
+        anyhow::bail!("OTP_PEPPER is required when APP_MODE is not demo");
+    }
+    if !config.demo_mode && config.turnstile_secret.is_none() {
+        anyhow::bail!("TURNSTILE_SECRET_KEY is required when APP_MODE is not demo");
+    }
+    let (state, notification_worker) = if let Ok(database_url) = env::var("DATABASE_URL") {
+        let pool = PgPoolOptions::new()
+            .max_connections(20)
+            .connect(&database_url)
+            .await?;
+        sqlx::migrate!("../database/migrations").run(&pool).await?;
+        let worker_pool = pool.clone();
+        let worker_config = config.clone();
+        (
+            AppState::with_postgres(config, pool),
+            Some((worker_pool, worker_config)),
+        )
+    } else if config.demo_mode {
+        tracing::warn!("DATABASE_URL is unset; using isolated in-memory demo store");
+        (AppState::new(config), None)
+    } else {
+        anyhow::bail!("DATABASE_URL is required when APP_MODE is not demo");
+    };
+    if let Some((pool, worker_config)) = notification_worker {
+        tokio::spawn(run_notification_worker(pool, worker_config));
+    }
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    tracing::info!(%bind, "MineraProof API listening");
+    axum::serve(
+        listener,
+        app(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+fn decode_32_byte_secret(value: &str) -> anyhow::Result<[u8; 32]> {
+    let bytes = if let Ok(bytes) = hex::decode(value) {
+        bytes
+    } else {
+        STANDARD.decode(value)?
+    };
+    bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("KMS_KEK_SECRET must decode to exactly 32 bytes"))
+}
+
+fn read_pem_env(plain_name: &str, base64_name: &str) -> anyhow::Result<Option<String>> {
+    if let Ok(value) = env::var(plain_name)
+        && !value.trim().is_empty()
+    {
+        return Ok(Some(value));
+    }
+    let Ok(encoded) = env::var(base64_name) else {
+        return Ok(None);
+    };
+    if encoded.trim().is_empty() {
+        return Ok(None);
+    }
+    let bytes = STANDARD
+        .decode(encoded.trim())
+        .map_err(|_| anyhow::anyhow!("{base64_name} is not valid base64"))?;
+    let pem = String::from_utf8(bytes)
+        .map_err(|_| anyhow::anyhow!("{base64_name} does not contain UTF-8 PEM"))?;
+    Ok(Some(pem))
+}

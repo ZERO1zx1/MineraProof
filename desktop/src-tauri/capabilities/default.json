@@ -1,0 +1,20 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege capabilities for the MineraProof operator window",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "http://127.0.0.1:8080/api/v1/*" },
+        { "url": "http://localhost:8080/api/v1/*" },
+        { "url": "https://*/api/v1/*" }
+      ]
+    },
+    "sql:default",
+    "sql:allow-execute",
+    "stronghold:default"
+  ]
+}

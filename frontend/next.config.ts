@@ -1,0 +1,59 @@
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  images: { unoptimized: true },
+  poweredByHeader: false,
+  reactStrictMode: true,
+  async headers() {
+    const api = new URL(
+      process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8080",
+    );
+    const localHttp =
+      api.protocol === "http:" &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(api.hostname);
+    const connectSources = ["'self'", "https://challenges.cloudflare.com"];
+    if (localHttp || api.protocol === "https:") {
+      connectSources.push(`${localHttp ? "ws" : "wss"}://${api.host}`);
+    }
+    const csp = [
+      "default-src 'self'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "frame-ancestors 'none'",
+      "form-action 'self'",
+      "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data: blob:",
+      "font-src 'self' data:",
+      `connect-src ${connectSources.join(" ")}`,
+      "frame-src https://challenges.cloudflare.com",
+      "worker-src 'self' blob:",
+      ...(localHttp ? [] : ["upgrade-insecure-requests"]),
+    ].join("; ");
+    return [
+      {
+        source: "/(.*)",
+        headers: [
+          { key: "Content-Security-Policy", value: csp },
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=63072000; includeSubDomains; preload",
+          },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(self), geolocation=(), microphone=()",
+          },
+          {
+            key: "Cross-Origin-Opener-Policy",
+            value: "same-origin-allow-popups",
+          },
+        ],
+      },
+    ];
+  },
+};
+
+export default nextConfig;

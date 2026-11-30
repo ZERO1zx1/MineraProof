@@ -1,0 +1,12 @@
+{
+  "type": "Feature",
+  "properties": { "lot_code": "MN-CU-2026-0001", "is_synthetic": true },
+  "geometry": {
+    "type": "LineString",
+    "coordinates": [
+      [104.25, 43.0],
+      [105.0, 43.2],
+      [106.1, 43.65]
+    ]
+  }
+}
