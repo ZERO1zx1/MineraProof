@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+COMPOSE_FILE="$ROOT_DIR/infra/compose.yaml"
+ENV_FILE="$ROOT_DIR/.env"
+
+usage() {
+  printf '%s\n' \
+    "MineraProof local production launcher" \
+    "" \
+    "Usage: ./mineraproof <command>" \
+    "" \
+    "  up       Generate a local .env if absent, build, and start the stack" \
+    "  down     Stop the stack without deleting PostgreSQL data" \
+    "  logs     Follow all service logs" \
+    "  status   Show containers and check HTTP endpoints" \
+    "  token    Print the one-time local bootstrap token" \
+    "  env      Generate only the local .env (never overwrites an existing file)"
+}
+
+require_command() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    printf 'Missing required command: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+
+compose() {
+  local args=(--env-file "$ENV_FILE" -f "$COMPOSE_FILE")
+  local custom_ca="${MINERAPROOF_CA_CERT_FILE:-${CODEX_PROXY_CERT:-}}"
+  if [[ -n "$custom_ca" && -r "$custom_ca" ]]; then
+    export MINERAPROOF_CA_CERT_FILE="$custom_ca"
+    args+=(-f "$ROOT_DIR/infra/compose.custom-ca.yaml")
+  fi
+  # Serial image builds keep low-disk Arch workstations from exhausting the
+  # Docker VFS while the Rust, Node, and Python base layers are unpacked.
+  COMPOSE_PARALLEL_LIMIT="${MINERAPROOF_COMPOSE_PARALLEL_LIMIT:-1}" \
+    docker compose "${args[@]}" "$@"
+}
+
+env_value() {
+  local key="$1"
+  sed -n "s/^${key}=//p" "$ENV_FILE" | tail -n 1
+}
+
+generate_env() {
+  if [[ -f "$ENV_FILE" ]]; then
+    printf 'Keeping existing %s\n' "$ENV_FILE"
+    return
+  fi
+
+  require_command openssl
+  require_command base64
+  local key_dir private_key public_key private_b64 public_b64
+  key_dir="$(mktemp -d)"
+  private_key="$key_dir/jwt-private.pem"
+  public_key="$key_dir/jwt-public.pem"
+  trap 'rm -rf -- "$key_dir"' RETURN
+  openssl genpkey -algorithm ED25519 -out "$private_key" >/dev/null 2>&1
+  openssl pkey -in "$private_key" -pubout -out "$public_key" >/dev/null 2>&1
+  private_b64="$(base64 < "$private_key" | tr -d '\n')"
+  public_b64="$(base64 < "$public_key" | tr -d '\n')"
+
+  umask 077
+  {
+    printf 'APP_ENV=local\n'
+    printf 'APP_MODE=production\n'
+    printf 'API_BIND=0.0.0.0:8080\n'
+    printf 'CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://tauri.localhost,tauri://localhost\n'
+    printf 'TRUST_PROXY_HEADERS=false\n'
+    printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+    printf 'JWT_ISSUER=mineraproof-local\n'
+    printf 'JWT_AUDIENCE=mineraproof-clients\n'
+    printf 'JWT_ED25519_PUBLIC_KEY_PEM_B64=%s\n' "$public_b64"
+    printf 'JWT_ED25519_PRIVATE_KEY_PEM_B64=%s\n' "$private_b64"
+    printf 'BOOTSTRAP_TOKEN=%s\n' "$(openssl rand -hex 24)"
+    printf 'OTP_PEPPER=%s\n' "$(openssl rand -hex 32)"
+    printf 'KMS_KEK_SECRET=%s\n' "$(openssl rand -base64 32 | tr -d '\n')"
+    printf 'TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA\n'
+    printf 'NEXT_PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA\n'
+    printf 'NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8080\n'
+    printf 'API_BASE_URL=http://api:8080\n'
+    printf 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=\n'
+    printf 'SUPABASE_URL=\nSUPABASE_SECRET_KEY=\n'
+    printf 'RESEND_API_KEY=\nRESEND_FROM=MineraProof <auth@localhost>\n'
+    printf 'SENDSMS_MN_API_KEY=\nSENDSMS_MN_TOKEN=\n'
+    printf 'GEMINI_API_KEY=\n'
+    printf 'GEMINI_EXTRACTION_MODEL=gemini-3.5-flash-lite\n'
+    printf 'GEMINI_COMPLIANCE_MODEL=gemini-4-hydrogen\n'
+    printf 'AI_ASSISTANT_URL=http://ai-assistant:8091\n'
+    printf 'DOC_PARSER_URL=http://doc-parser:8090\n'
+    printf 'CHAIN_RPC_URL=\nCHAIN_ANCHOR_PRIVATE_KEY=\nCHAIN_ANCHOR_CONTRACT_ADDRESS=\nCHAIN_CONFIRMATIONS=4\n'
+  } > "$ENV_FILE"
+  chmod 600 "$ENV_FILE"
+  printf 'Created local-only secrets in %s (mode 0600).\n' "$ENV_FILE"
+  printf 'The bundled Turnstile keys are Cloudflare test keys; replace them before public deployment.\n'
+}
+
+check_endpoint() {
+  local label="$1" url="$2"
+  if curl --fail --silent --show-error --max-time 3 "$url" >/dev/null; then
+    printf '%-12s OK  %s\n' "$label" "$url"
+  else
+    printf '%-12s WAIT/FAIL  %s\n' "$label" "$url"
+    return 1
+  fi
+}
+
+wait_until_ready() {
+  local attempt
+  for attempt in $(seq 1 90); do
+    if check_endpoint API http://127.0.0.1:8080/healthz >/dev/null 2>&1 \
+      && check_endpoint Web http://127.0.0.1:3000/ >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+command="${1:-}"
+case "$command" in
+  env)
+    generate_env
+    ;;
+  up)
+    require_command docker
+    require_command curl
+    docker compose version >/dev/null
+    generate_env
+    compose up --build --detach
+    if wait_until_ready; then
+      printf '\nMineraProof is ready: http://127.0.0.1:3000\n'
+      printf 'Initial setup:          http://127.0.0.1:3000/setup\n'
+      printf 'Bootstrap token:        %s\n' "$(env_value BOOTSTRAP_TOKEN)"
+    else
+      printf 'Services started, but the HTTP readiness check timed out. Run ./mineraproof logs.\n' >&2
+      compose ps
+      exit 1
+    fi
+    ;;
+  down)
+    require_command docker
+    [[ -f "$ENV_FILE" ]] || { printf 'No .env found. Nothing to stop.\n'; exit 0; }
+    compose down
+    ;;
+  logs)
+    require_command docker
+    [[ -f "$ENV_FILE" ]] || { printf 'Run ./mineraproof up first.\n' >&2; exit 1; }
+    compose logs --follow --tail 200
+    ;;
+  status)
+    require_command docker
+    require_command curl
+    [[ -f "$ENV_FILE" ]] || { printf 'Run ./mineraproof up first.\n' >&2; exit 1; }
+    compose ps
+    check_endpoint API http://127.0.0.1:8080/healthz || true
+    check_endpoint Web http://127.0.0.1:3000/ || true
+    check_endpoint Parser http://127.0.0.1:8090/healthz || true
+    check_endpoint AI http://127.0.0.1:8091/healthz || true
+    ;;
+  token)
+    [[ -f "$ENV_FILE" ]] || { printf 'Run ./mineraproof env first.\n' >&2; exit 1; }
+    env_value BOOTSTRAP_TOKEN
+    ;;
+  -h|--help|help|'')
+    usage
+    ;;
+  *)
+    printf 'Unknown command: %s\n\n' "$command" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

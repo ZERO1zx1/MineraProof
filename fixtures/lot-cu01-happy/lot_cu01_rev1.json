@@ -1,0 +1,15 @@
+{
+  "lot_code": "MN-CU-2026-0001",
+  "mv_license": "MV-123456",
+  "net_weight_t": "22.3500",
+  "cu_grade_pct": "28.4100",
+  "moisture_pct": "7.2500",
+  "irec_cert_id": "OLOLT-SYN-001",
+  "scope2_tco2_per_t": "0.2150",
+  "latest_revision": 1,
+  "effective_revision": 1,
+  "status": "ANCHORED_EFFECTIVE",
+  "completed_milestones": 4,
+  "total_milestones": 5,
+  "is_synthetic": true
+}

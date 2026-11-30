@@ -1,0 +1,85 @@
+name: mineraproof
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: mineraproof
+      POSTGRES_USER: mineraproof
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only-change-me}
+    ports: ["127.0.0.1:54322:5432"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mineraproof -d mineraproof"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ..
+      dockerfile: backend/api-gateway/Dockerfile
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      API_BIND: 0.0.0.0:8080
+      DATABASE_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:-local-only-change-me}@postgres:5432/mineraproof
+      AI_ASSISTANT_URL: http://ai-assistant:8091
+      DOC_PARSER_URL: http://doc-parser:8090
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  chain-anchor:
+    profiles: ["anchor"]
+    build:
+      context: ..
+      dockerfile: backend/chain-anchor/Dockerfile
+    env_file:
+      - path: ../.env
+        required: true
+    environment:
+      DATABASE_DIRECT_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:-local-only-change-me}@postgres:5432/mineraproof
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+
+  doc-parser:
+    build:
+      context: ..
+      dockerfile: backend/doc-parser/Dockerfile
+    ports: ["127.0.0.1:8090:8090"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+
+  ai-assistant:
+    build:
+      context: ..
+      dockerfile: backend/ai-assistant/Dockerfile
+    env_file:
+      - path: ../.env
+        required: false
+    ports: ["127.0.0.1:8091:8091"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+
+  web:
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://127.0.0.1:8080}
+        NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:-}
+    environment:
+      API_BASE_URL: http://api:8080
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8080
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+
