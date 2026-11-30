@@ -3,6 +3,7 @@ import {
   API_ORIGIN,
   clearSessionCookies,
   jsonProxy,
+  rejectCrossSite,
   setSessionCookies,
   upstreamJson,
   type TokenBundle,
@@ -35,19 +36,15 @@ async function proxy(
     );
   }
   if (!["GET", "HEAD"].includes(request.method)) {
-    const origin = request.headers.get("origin");
-    if (origin && origin !== request.nextUrl.origin) {
-      return NextResponse.json(
-        { code: "CROSS_SITE_REQUEST_REJECTED" },
-        { status: 403 },
-      );
-    }
+    const rejected = rejectCrossSite(request);
+    if (rejected) return rejected;
   }
   const token = request.cookies.get("mp_access")?.value;
   if (!token)
     return NextResponse.json({ code: "SESSION_REQUIRED" }, { status: 401 });
   const contentLength = Number(request.headers.get("content-length") || "0");
-  if (!Number.isFinite(contentLength) || contentLength > 50 * 1024 * 1024) {
+  const maxBodyBytes = (joined.endsWith("/assay-parse") ? 51 : 50) * 1024 * 1024;
+  if (!Number.isFinite(contentLength) || contentLength > maxBodyBytes) {
     return NextResponse.json({ code: "PAYLOAD_TOO_LARGE" }, { status: 413 });
   }
   const target = new URL(
@@ -66,7 +63,7 @@ async function proxy(
     request.method === "GET" || request.method === "HEAD"
       ? undefined
       : await request.arrayBuffer();
-  if (body && body.byteLength > 50 * 1024 * 1024) {
+  if (body && body.byteLength > maxBodyBytes) {
     return NextResponse.json({ code: "PAYLOAD_TOO_LARGE" }, { status: 413 });
   }
   const fetchUpstream = (accessToken: string) =>
@@ -104,7 +101,7 @@ async function proxy(
             { status: 502 },
           );
         const response = jsonProxy(upstream);
-        setSessionCookies(response, bundle);
+        setSessionCookies(response, bundle, request);
         return response;
       }
     }
@@ -112,7 +109,7 @@ async function proxy(
       { code: "SESSION_EXPIRED" },
       { status: 401 },
     );
-    clearSessionCookies(response);
+    clearSessionCookies(response, request);
     return response;
   }
   return jsonProxy(upstream);

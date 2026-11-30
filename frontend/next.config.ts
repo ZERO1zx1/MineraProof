@@ -11,6 +11,7 @@ const nextConfig: NextConfig = {
     const localHttp =
       api.protocol === "http:" &&
       ["127.0.0.1", "localhost", "[::1]"].includes(api.hostname);
+    const localStack = localHttp && process.env.MINERAPROOF_ALLOW_LOOPBACK_HTTP === "true";
     const connectSources = ["'self'", "https://challenges.cloudflare.com"];
     if (localHttp || api.protocol === "https:") {
       connectSources.push(`${localHttp ? "ws" : "wss"}://${api.host}`);
@@ -28,17 +29,17 @@ const nextConfig: NextConfig = {
       `connect-src ${connectSources.join(" ")}`,
       "frame-src https://challenges.cloudflare.com",
       "worker-src 'self' blob:",
-      ...(localHttp ? [] : ["upgrade-insecure-requests"]),
+      ...(localStack ? [] : ["upgrade-insecure-requests"]),
     ].join("; ");
     return [
       {
         source: "/(.*)",
         headers: [
           { key: "Content-Security-Policy", value: csp },
-          {
+          ...(localStack ? [] : [{
             key: "Strict-Transport-Security",
             value: "max-age=63072000; includeSubDomains; preload",
-          },
+          }]),
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

@@ -54,6 +54,7 @@ export default async function PassportPage({
         <h1 className="mono">{passport.lotCode}</h1>
         <p>Арилжааны үнэ болон жолоочийн хувийн мэдээлэл энэ DTO-д байхгүй.</p>
       </header>
+      {passport.isSynthetic && <p className="banner warning">Синтетик демо өгөгдөл</p>}
       <div className={`banner ${valid ? "success" : "warning"}`}>
         <strong>{valid ? "✓ VERIFIED" : `⊘ ${passport.status}`}</strong> ·
         Effective revision {passport.effectiveRevision}

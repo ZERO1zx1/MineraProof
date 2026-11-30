@@ -18,6 +18,6 @@ export async function POST(request: NextRequest) {
     { ok: true },
     { headers: { "cache-control": "no-store" } },
   );
-  clearSessionCookies(response);
+  clearSessionCookies(response, request);
   return response;
 }

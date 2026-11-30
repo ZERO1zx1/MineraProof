@@ -19,6 +19,7 @@ export interface PublicPassportDto {
   concessionGeoJson: GeoJsonPolygon;
   completedMilestones: number;
   totalMilestones: number;
+  isSynthetic: boolean;
 }
 
 export type GeoJsonPolygon =

@@ -1,8 +1,10 @@
 use std::env;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use mineraproof_api_gateway::{ApiConfig, AppState, app, run_notification_worker};
+use mineraproof_api_gateway::{ApiConfig, AppState, LotRecord, app, run_notification_worker};
+use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
+use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -72,7 +74,15 @@ async fn main() -> anyhow::Result<()> {
     if !config.demo_mode && config.turnstile_secret.is_none() {
         anyhow::bail!("TURNSTILE_SECRET_KEY is required when APP_MODE is not demo");
     }
-    let (state, notification_worker) = if let Ok(database_url) = env::var("DATABASE_URL") {
+    let (state, notification_worker) = if config.demo_mode {
+        if env::var("DATABASE_URL").is_ok_and(|url| !url.trim().is_empty()) {
+            anyhow::bail!("APP_MODE=demo requires an isolated in-memory store; unset DATABASE_URL");
+        }
+        let state = AppState::new(config);
+        state.insert_fixture(demo_lot()).await;
+        tracing::info!("Using an isolated in-memory store with a synthetic passport");
+        (state, None)
+    } else if let Ok(database_url) = env::var("DATABASE_URL") {
         let pool = PgPoolOptions::new()
             .max_connections(20)
             .connect(&database_url)
@@ -84,9 +94,6 @@ async fn main() -> anyhow::Result<()> {
             AppState::with_postgres(config, pool),
             Some((worker_pool, worker_config)),
         )
-    } else if config.demo_mode {
-        tracing::warn!("DATABASE_URL is unset; using isolated in-memory demo store");
-        (AppState::new(config), None)
     } else {
         anyhow::bail!("DATABASE_URL is required when APP_MODE is not demo");
     };
@@ -101,6 +108,35 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+fn demo_lot() -> LotRecord {
+    LotRecord {
+        id: Uuid::from_u128(0x018f84dc_aaaa_7bbb_8ccc_000000000001),
+        lot_code: "MN-CU-2026-0001".to_owned(),
+        org_id: "demo-mine".to_owned(),
+        mv_license: "MV-000001".to_owned(),
+        net_weight_t: "22.350".to_owned(),
+        concession_geojson: json!({
+            "type": "Polygon",
+            "coordinates": [[[104.0,43.0],[104.12,43.0],[104.12,43.09],[104.0,43.09],[104.0,43.0]]]
+        }),
+        seal_uid_ntag424: None,
+        latest_revision: 1,
+        effective_revision: 0,
+        status: "DRAFT".to_owned(),
+        curr_hash: "0".repeat(64),
+        lab_pdf_sha256: None,
+        irec_cert_id: None,
+        anchor_tx_hash: None,
+        driver_user_id: None,
+        driver_full_name: None,
+        vehicle_plate: None,
+        commercial_price_enc: None,
+        completed_milestones: 0,
+        total_milestones: 5,
+        is_synthetic: true,
+    }
 }
 
 fn decode_32_byte_secret(value: &str) -> anyhow::Result<[u8; 32]> {

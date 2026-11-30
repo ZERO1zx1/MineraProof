@@ -12,6 +12,10 @@ const csvQueue = document.querySelector("#queue-csv");
 const csvErrors = document.querySelector("#csv-errors");
 const csvDownload = document.querySelector("#download-csv-errors");
 const csvTemplate = "ticket_no,truck_plate,gross_kg,tare_kg,net_kg,weighed_at_utc,mv_license\r\n";
+const syncStatus = document.querySelector("#sync-state");
+const syncProgress = document.querySelector("#sync-progress");
+const syncButton = document.querySelector("#sync-outbox");
+let syncing = false;
 let csvText = "";
 let csvPresetKey = "";
 let csvErrorReport = "";
@@ -341,12 +345,54 @@ csvQueue.addEventListener("click", async () => {
   }
 });
 
-document.querySelector("#sync-outbox").addEventListener("click", async (event) => {
-  event.currentTarget.disabled = true;
-  const db = window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
+function setSyncState(state, done = 0, total = 0) {
+  syncStatus.dataset.state = state;
+  syncStatus.textContent = {
+    online: "Сервертэй холбогдсон",
+    reconnecting: "Серверийн холболтыг шалгаж байна",
+    "offline-local": "Оффлайн · Жинлэлтийг төхөөрөмжид хадгална",
+    resyncing: `Синк хийж байна · ${done} / ${total}`,
+    "error-needs-action": "Синкийг үргэлжлүүлэхийн өмнө алдааг шалгана уу",
+  }[state];
+  syncProgress.hidden = state !== "resyncing";
+  syncProgress.max = total || 1;
+  syncProgress.value = done;
+  syncButton.disabled = syncing || state === "offline-local";
+}
+
+async function probeSyncConnection() {
+  if (syncing) return;
+  if (!navigator.onLine) {
+    setSyncState("offline-local");
+    return;
+  }
+  setSyncState("reconnecting");
+  const base = apiBase();
   try {
+    const response = await nativeFetch(`${base}/healthz`, { signal: AbortSignal.timeout(4000) });
+    if (!syncing && base === apiBase()) setSyncState(response.ok && navigator.onLine ? "online" : "offline-local");
+  } catch {
+    if (!syncing && base === apiBase()) setSyncState("offline-local");
+  }
+}
+
+window.addEventListener("online", probeSyncConnection);
+window.addEventListener("offline", () => setSyncState("offline-local"));
+document.querySelector("#api").addEventListener("change", probeSyncConnection);
+document.querySelector("#sync-connection").addEventListener("click", probeSyncConnection);
+void probeSyncConnection();
+
+syncButton.addEventListener("click", async () => {
+  if (syncing) return;
+  syncing = true;
+  let state = "error-needs-action";
+  setSyncState("reconnecting");
+  try {
+    const db = window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
     const rows = await db.select("select id,payload_json from weighbridge_outbox where state in ('QUEUED_LOCAL','ERROR_NEEDS_ACTION') order by created_at_utc");
     let synced = 0;
+    let completed = 0;
+    if (rows.length) setSyncState("resyncing", completed, rows.length);
     for (const row of rows) {
       const payload = JSON.parse(row.payload_json);
       const response = await authorizedFetch("/api/v1/tools/weighbridge/import", {
@@ -361,14 +407,17 @@ document.querySelector("#sync-outbox").addEventListener("click", async (event) =
       }
       await db.execute("update weighbridge_outbox set state='SYNCED_SERVER' where id=$1", [row.id]);
       synced += Number(body.imported || 0);
+      setSyncState("resyncing", ++completed, rows.length);
     }
     document.querySelector("#outbox-status").textContent = `${rows.length} batch синк хийж, ${synced} жинлэлтийг серверт хадгаллаа.`;
     document.querySelector("#outbox-status").className = "mono ok";
+    state = "online";
   } catch (error) {
     document.querySelector("#outbox-status").textContent = String(error);
     document.querySelector("#outbox-status").className = "mono";
   } finally {
-    event.currentTarget.disabled = false;
+    syncing = false;
+    setSyncState(navigator.onLine ? state : "offline-local");
   }
 });
 

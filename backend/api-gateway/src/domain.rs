@@ -889,6 +889,9 @@ pub(crate) async fn assay_parse(
         .json()
         .await
         .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "INVALID_AI_RESPONSE", Value::Null))?;
+    if ai_body.get("pdf_sha256").and_then(Value::as_str) != Some(pdf_sha256.as_str()) {
+        return Err(ApiError::unprocessable("AI_PDF_HASH_MISMATCH"));
+    }
     let extracted_fields = ai_body
         .get("extracted_fields")
         .and_then(Value::as_array)

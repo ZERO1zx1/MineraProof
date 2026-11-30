@@ -126,7 +126,11 @@ async def extract_assay(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
     schema = AssayExtraction.model_json_schema()
     file_name: str | None = None
     parts: list[dict[str, Any]] = [{
-        "text": "Extract assay fields only. Return JSON. Do not approve, sign, infer missing values, or decide export eligibility. Include page_number and normalized box_2d [y0,x0,y1,x1] for every field."
+        "text": (
+            "Extract assay fields only. Return JSON. Do not approve, sign, infer missing values, or decide export eligibility. "
+            "Use a 1-based page_number and box_2d [top,left,bottom,right] for the field value, normalized to [0,1000] "
+            "on that page as displayed, with [0,0] at the top left. Use null if the value cannot be located."
+        )
     }]
     if len(data) <= 20 * 1024 * 1024:
         parts.append({"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(data).decode()}})

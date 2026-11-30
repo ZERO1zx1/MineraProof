@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
+import { AssayWorkbench } from "@/components/assay-workbench";
 import { SignerSetup } from "@/components/signer-setup";
 import { signPayload } from "@/lib/browser-signer";
 import { canonicalBytes, sha256, toHex } from "@/lib/crypto-jcs";
@@ -193,7 +194,7 @@ export function RolePortal({ role }: { role: Role }) {
           <EnergyWorkbench lotId={lotId} run={run} busy={busy} />
         )}
         {role === "LAB_AUDITOR" && (
-          <LabWorkbench lotId={lotId} run={run} busy={busy} />
+          <AssayWorkbench key={lotId} lotId={lotId} run={run} busy={busy} />
         )}
         {role === "CUSTOMS_BUYER" && (
           <BuyerWorkbench lotId={lotId} run={run} busy={busy} />
@@ -611,136 +612,6 @@ function EnergyWorkbench({
         </button>
       </form>
     </Card>
-  );
-}
-
-function LabWorkbench({
-  lotId,
-  run,
-  busy,
-}: {
-  lotId: string;
-  run: Runner;
-  busy: boolean;
-}) {
-  const [draft, setDraft] = useState<Record<string, unknown> | null>(null);
-  const [reviewJson, setReviewJson] = useState("");
-  async function parse(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const value = await run(`lots/${lotId}/assay-parse`, {
-      method: "POST",
-      body: form,
-    });
-    if (value && typeof value === "object") {
-      const next = value as Record<string, unknown>;
-      setDraft(next);
-      setReviewJson(
-        JSON.stringify(
-          { extracted_fields: next.extracted_fields, box_2d: next.box_2d },
-          null,
-          2,
-        ),
-      );
-    }
-  }
-  async function sign(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!draft) return;
-    const reviewed = JSON.parse(reviewJson) as {
-      extracted_fields?: unknown[];
-      box_2d?: unknown[];
-    };
-    if (
-      !Array.isArray(reviewed.extracted_fields) ||
-      !Array.isArray(reviewed.box_2d)
-    )
-      throw new Error("INVALID_REVIEW_JSON");
-    const approvedFields = reviewed.extracted_fields.map((field) =>
-      field && typeof field === "object"
-        ? { ...(field as Record<string, unknown>), status: "USER_CONFIRMED" }
-        : field,
-    );
-    const approved = {
-      extracted_fields: approvedFields,
-      box_2d: reviewed.box_2d,
-    };
-    const approvedHash = toHex(await sha256(canonicalBytes(approved)));
-    const payload = {
-      event: "ASSAY_SIGNED",
-      lot_id: lotId,
-      draft_id: draft.draft_id,
-      lab_pdf_sha256: draft.pdf_sha256,
-      approved_json_sha256: approvedHash,
-      extracted_fields: approvedFields,
-      box_2d: reviewed.box_2d,
-    };
-    await run(
-      `lots/${lotId}/assay-sign`,
-      jsonRequest({
-        draft_id: draft.draft_id,
-        approved_json_sha256: approvedHash,
-        approved_fields: approvedFields,
-        box_2d: reviewed.box_2d,
-        lab_sig: await signPayload(payload),
-      }),
-    );
-  }
-  return (
-    <>
-      <Card title="Assay PDF">
-        <form className="form-stack" onSubmit={parse}>
-          <div className="field">
-            <label htmlFor="assay-file">PDF ≤ 50 MB</label>
-            <input
-              id="assay-file"
-              name="file"
-              type="file"
-              accept="application/pdf"
-              required
-            />
-          </div>
-          <button className="button primary" disabled={!lotId || busy}>
-            Parse draft
-          </button>
-        </form>
-      </Card>
-      <Card title="Хүний хяналт ба баталгаа">
-        {draft ? (
-          <form className="form-stack" onSubmit={sign}>
-            <p>
-              <strong>Draft:</strong> <code>{String(draft.draft_id)}</code>
-            </p>
-            <p>
-              <strong>PDF SHA-256:</strong>{" "}
-              <code>{String(draft.pdf_sha256)}</code>
-            </p>
-            <div className="field">
-              <label htmlFor="assay-review">
-                Extraction JSON — засварлаж, баталгаажуулна
-              </label>
-              <textarea
-                id="assay-review"
-                className="mono"
-                rows={16}
-                value={reviewJson}
-                onChange={(event) => setReviewJson(event.target.value)}
-                required
-              />
-            </div>
-            <p className="muted">
-              Гарын үсэг зурах үед талбар бүр USER_CONFIRMED болж, шинэ JCS hash
-              бодогдоно.
-            </p>
-            <button className="button primary" disabled={!lotId || busy}>
-              Хянаж, гарын үсэг зурах
-            </button>
-          </form>
-        ) : (
-          <p>Эхлээд PDF parse хийнэ.</p>
-        )}
-      </Card>
-    </>
   );
 }
 

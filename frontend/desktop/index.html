@@ -3,10 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src http://127.0.0.1:8080 ws://127.0.0.1:8080 https: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:8080 ws://127.0.0.1:8080 https: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; img-src 'self' data: blob:" />
     <title>MineraProof Desktop</title>
+    <link rel="stylesheet" href="maplibre/maplibre-gl.css">
     <style>
       body{margin:0;background:#0b0f17;color:#edf2f7;font:16px system-ui;display:grid;place-items:center;min-height:100vh}main{width:min(760px,90vw);border:1px solid #2a3546;border-radius:12px;padding:32px;background:#111824}h1{font-size:40px;margin:8px 0}.tag{color:#f59e0b;font:12px monospace}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin-top:28px}.card{padding:18px;border:1px solid #2a3546;border-radius:8px;background:#0b111a}.card strong{display:block;margin-bottom:8px}button,input{box-sizing:border-box;width:100%;padding:12px;border-radius:7px;border:1px solid #43516a;background:#111827;color:#fff;margin-top:8px}button{background:#d97706;border-color:#f59e0b;font-weight:800;cursor:pointer}button:disabled{opacity:.5}.mono{font:12px ui-monospace;overflow-wrap:anywhere;color:#b7c3d4}.ok{color:#4ade80}@media(max-width:560px){.grid{grid-template-columns:1fr}}
+      #concession-map{height:260px;margin-top:12px}#outbox-status{white-space:pre-line}#sync-state[data-state="error-needs-action"]{color:#fca5a5}#sync-state[data-state="offline-local"]{color:#fbbf24}
     </style>
   </head>
   <body>
@@ -29,9 +31,28 @@
           <ul id="csv-errors" hidden></ul>
           <button id="download-csv-errors" type="button" hidden>Алдааны CSV татах</button>
         </section>
-        <section class="card"><strong>Offline sync · Submit</strong><button id="sync-outbox">4. Сервер рүү синк хийх</button><button id="outbox">Queue харах</button><span id="outbox-status" class="mono">SQLite outbox ачаалагдаагүй.</span></section>
+        <section class="card">
+          <strong>Жинлэлтийн синк</strong>
+          <p id="sync-state" role="status" data-state="reconnecting">Холболтыг шалгаж байна</p>
+          <progress id="sync-progress" aria-label="Синк хийсэн багц" hidden></progress>
+          <button id="sync-outbox">Сервер рүү синк хийх</button>
+          <button id="sync-connection">Холболт шалгах</button>
+          <button id="outbox">Дараалал харах</button>
+          <p id="outbox-status" class="mono" role="status"></p>
+        </section>
       </div>
+      <section class="card" aria-label="Тусгай зөвшөөрлийн талбай">
+        <strong>Тусгай зөвшөөрлийн талбай</strong>
+        <form id="concession-lookup">
+          <label for="concession-lot">Багцын код эсвэл MV лиценз</label>
+          <input id="concession-lot" required>
+          <button>Газрын зураг дээр харах</button>
+        </form>
+        <p id="concession-status" class="mono" role="status"></p>
+        <div id="concession-map" hidden></div>
+      </section>
     </main>
     <script src="stronghold.js"></script><script src="sql.js"></script><script src="http.js"></script><script src="qrcode.js"></script><script src="app.js"></script>
+    <script type="module" src="concession-map.mjs"></script>
   </body>
 </html>

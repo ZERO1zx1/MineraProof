@@ -175,6 +175,7 @@ pub(crate) struct PublicPassportDto {
     concession_geo_json: Value,
     completed_milestones: u32,
     total_milestones: u32,
+    is_synthetic: bool,
 }
 
 impl From<&LotRecord> for PublicPassportDto {
@@ -190,6 +191,7 @@ impl From<&LotRecord> for PublicPassportDto {
             concession_geo_json: lot.concession_geojson.clone(),
             completed_milestones: lot.completed_milestones,
             total_milestones: lot.total_milestones,
+            is_synthetic: lot.is_synthetic,
         }
     }
 }
@@ -345,7 +347,10 @@ pub fn app(state: AppState) -> Router {
             "/api/v1/lots/{id}/assign-driver",
             post(domain::assign_driver),
         )
-        .route("/api/v1/lots/{id}/assay-parse", post(domain::assay_parse))
+        .route(
+            "/api/v1/lots/{id}/assay-parse",
+            post(domain::assay_parse).layer(DefaultBodyLimit::max(51 * 1024 * 1024)),
+        )
         .route("/api/v1/lots/{id}/assay-sign", post(domain::assay_sign))
         .route("/api/v1/lots/{id}/export-gate", post(domain::export_gate))
         .route("/api/v1/lots/{id}/gps", post(domain::gps_checkpoint))
@@ -358,7 +363,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v1/audit/logs", get(audit_logs))
         .route("/api/v1/audit/verify", get(domain::audit_verify))
         .route("/api/v1/audit/export/{lot_id}", get(domain::audit_export))
-        .layer(RequestBodyLimitLayer::new(50 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(51 * 1024 * 1024))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))

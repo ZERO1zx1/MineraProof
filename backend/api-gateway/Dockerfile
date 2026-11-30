@@ -13,7 +13,10 @@ RUN --mount=type=secret,id=custom_ca,required=false \
     install -Dm755 target/release/mineraproof-api-gateway /output/mineraproof-api-gateway
 
 FROM debian:bookworm-slim
-RUN useradd --system --uid 10001 mineraproof
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 mineraproof
 COPY --from=build /output/mineraproof-api-gateway /usr/local/bin/mineraproof-api-gateway
 USER mineraproof
 EXPOSE 8080

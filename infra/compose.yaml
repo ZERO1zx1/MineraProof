@@ -75,8 +75,10 @@ services:
         NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://127.0.0.1:8080}
         NEXT_PUBLIC_TURNSTILE_SITE_KEY: ${NEXT_PUBLIC_TURNSTILE_SITE_KEY:-}
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:-}
+        MINERAPROOF_ALLOW_LOOPBACK_HTTP: "true"
     environment:
       API_BASE_URL: http://api:8080
+      MINERAPROOF_ALLOW_LOOPBACK_HTTP: "true"
     ports: ["127.0.0.1:3000:3000"]
     depends_on: [api]
     restart: unless-stopped

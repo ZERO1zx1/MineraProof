@@ -43,9 +43,9 @@ local changes. The archive remains the requirements reference.
 
 | Remaining work | Evidence or dependency |
 |---|---|
-| Desktop architecture | The archive calls for a shared Next.js static export. Tauri uses the maintained `desktop/ui/` assets in both dev and release. The web portal uses server-side session routes, so sharing the portal requires an explicit client boundary. |
-| Desktop operator UX | Inline CSV row correction, keyboard shortcuts, a full five-state sync bar, and target OS packaging and interaction tests remain. |
-| Assay review | The provider returns bounding boxes. The portal exposes their values, but a PDF page overlay and provider-side calibrated verification remain. |
+| Desktop architecture | The frontend workspace builds the Tauri app into `desktop/dist` with local MapLibre assets. The archive's shared Next.js route export remains a separate architecture change because the web portal uses server-side session routes. |
+| Desktop operator UX | Public concession map and five-state CSV sync are implemented. Inline CSV row correction, keyboard shortcuts, and installer and target-OS interaction tests remain. |
+| Assay review | The portal renders the selected PDF and its Gemini field boxes. An edited value or unit clears that field's citation before signing. Provider-side calibrated verification remains. |
 | Messenger | Lot messages and escalation exist. Live Supabase Realtime subscriptions are still missing. |
 | Cross-language QA | Rust/TypeScript/Dart have individual tests. The archive's shared deterministic CBOR and Wycheproof CI vectors are not fully wired. |
 | Live compliance checks | Populate and configure the Gemini File Search corpus and exercise it with approved test data. The local test verifies response handling using a provider stub. |

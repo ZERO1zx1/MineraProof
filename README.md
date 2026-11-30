@@ -25,6 +25,10 @@ Requirements for the bundled launcher: Docker Compose, `curl`, `openssl`, and `u
 
 Open `http://127.0.0.1:3000`. The production database starts empty by design. Use the one-time `BOOTSTRAP_TOKEN` from the server-side `.env` at `/setup`, then provision organizations/users at `/key-setup` and log in at `/login`.
 
+For a quick public lookup, run `./mineraproof demo` and open the sample passport at
+`http://127.0.0.1:13000/passport/MN-CU-2026-0001`. The demo uses an independent
+in-memory API and a synthetic passport. Stop it with `./mineraproof demo-down`.
+
 Useful launcher commands:
 
 ```bash
@@ -48,7 +52,15 @@ make dev-ai
 make dev-web
 ```
 
-`make dev-api` reads the local `.env` and uses the host ports for PostgreSQL, the parser, and the AI service. Exported environment variables can override those defaults. Use `make dev-api-demo` for a disposable in-memory API. Run either the host processes or the full Compose stack when using the default ports.
+`make dev-api` reads the local `.env` and uses the host ports for PostgreSQL, the parser, and the AI service. With no local configuration or exported database URL, it starts the isolated demo. Use `make dev-api-demo` to select that mode explicitly. Run either the host processes or the full Compose stack when using the default ports.
+
+For Tauri, run `npm ci` and `npm run build:desktop` from the repository root.
+The build copies the desktop app and MapLibre assets from the frontend workspace
+into `desktop/dist`. Desktop Cargo builds also run this step.
+
+The bundled Compose web service enables local HTTP for loopback. For an HTTPS
+deployment behind a proxy, set `MINERAPROOF_WEB_ORIGIN` to the public HTTPS
+origin if the proxy rewrites the host.
 
 `make dev-anchor` requires `DATABASE_DIRECT_URL` and funded chain credentials in the process environment.
 
