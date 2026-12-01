@@ -348,7 +348,10 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v1/lots/{id}/assay-parse", post(domain::assay_parse))
         .route("/api/v1/lots/{id}/assay-sign", post(domain::assay_sign))
         .route("/api/v1/lots/{id}/export-gate", post(domain::export_gate))
-        .route("/api/v1/lots/{id}/gps", post(domain::gps_checkpoint))
+        .route(
+            "/api/v1/lots/{id}/gps",
+            get(domain::list_gps_checkpoints).post(domain::gps_checkpoint),
+        )
         .route(
             "/api/v1/lots/{id}/messages",
             post(domain::post_message).get(domain::get_messages),

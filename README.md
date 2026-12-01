@@ -21,7 +21,7 @@ Requirements for the bundled launcher: Docker Compose, `curl`, `openssl`, and `u
 ./mineraproof up
 ```
 
-`./mineraproof up` starts PostgreSQL, the Rust API, parser, AI boundary, and Next.js portal as one local stack. It runs migrations `0001`–`0011` and keeps PostgreSQL data in a named Docker volume.
+`./mineraproof up` starts PostgreSQL, the Rust API, parser, AI boundary, and Next.js portal as one local stack. It runs migrations `0001`–`0012` and keeps PostgreSQL data in a named Docker volume.
 
 Open `http://127.0.0.1:3000`. The production database starts empty by design. Use the one-time `BOOTSTRAP_TOKEN` from the server-side `.env` at `/setup`, then provision organizations/users at `/key-setup` and log in at `/login`.
 
@@ -62,7 +62,7 @@ Enable the credential-gated Alloy relayer with `docker compose --env-file .env -
 
 ## Secret boundary
 
-Only `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are allowed in browser builds. Flutter accepts only the public API URL and publishable key at build time. Resend, SendSMS.mn, Gemini, KMS, database, bootstrap, JWT private, and chain wallet keys are server-only values listed in `.env.example`.
+Only `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and optional `NEXT_PUBLIC_MAPTILER_KEY` are allowed in browser builds. Flutter accepts only the public API URL and publishable key at build time. Resend, SendSMS.mn, Gemini, KMS, database, bootstrap, JWT private, and chain wallet keys are server-only values listed in `.env.example`.
 
 The external-key adapters intentionally fail closed until those values are supplied; no secret value is required to build or run the automated checks.
 

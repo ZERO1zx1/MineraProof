@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 
-use super::{ALL_ROLES, ApiError, AppState, UserRole, auth, authorize, postgres};
+use super::{ALL_ROLES, ApiError, AppState, AuthContext, UserRole, auth, authorize, postgres};
 
 const MAX_PDF_BYTES: usize = 50 * 1024 * 1024;
 
@@ -1463,13 +1463,99 @@ pub(crate) async fn get_messages(
     Ok(Json(json!({"items":items})))
 }
 
+// Preserve the exact timestamp text in the signed payload; parse separately
+// for validation and storage rather than letting Chrono reserialize it.
+fn parse_gps_time(
+    value: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<chrono::DateTime<chrono::Utc>, ApiError> {
+    let recorded = chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .filter(|_| value.len() <= 32 && value.ends_with('Z'))
+        .map(|date| date.with_timezone(&chrono::Utc))
+        .ok_or_else(|| ApiError::unprocessable("INVALID_GPS_CHECKPOINT"))?;
+    if recorded < now - chrono::Duration::days(14) || recorded > now + chrono::Duration::minutes(5)
+    {
+        return Err(ApiError::unprocessable("INVALID_GPS_CHECKPOINT"));
+    }
+    Ok(recorded)
+}
+
+async fn lock_gps_lot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    lot_id: Uuid,
+) -> Result<PgRow, ApiError> {
+    sqlx::query(
+        "select driver_user_id,org_id,concession_geojson from public.lots where id=$1 for share",
+    )
+    .bind(lot_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))
+}
+
+fn check_gps_lot_access(row: &PgRow, auth: &AuthContext, actor_id: Uuid) -> Result<(), ApiError> {
+    let assigned: Option<Uuid> = row.try_get("driver_user_id").map_err(ApiError::internal)?;
+    let lot_org: Uuid = row.try_get("org_id").map_err(ApiError::internal)?;
+    if auth.role == UserRole::Driver && assigned != Some(actor_id) {
+        return Err(ApiError::forbidden("LOT_NOT_ASSIGNED"));
+    }
+    if auth.role == UserRole::MineOperator
+        && postgres::parse_uuid(&auth.org_id, "INVALID_ORG")? != lot_org
+    {
+        return Err(ApiError::forbidden("LOT_NOT_OWNED"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn list_gps_checkpoints(
+    State(state): State<AppState>,
+    Path(lot_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let auth = authorize(
+        &headers,
+        &state,
+        &[UserRole::MineOperator, UserRole::Driver],
+    )?;
+    let actor_id = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
+    let pool = require_pool(&state)?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let row = lock_gps_lot(&mut tx, lot_id).await?;
+    check_gps_lot_access(&row, &auth, actor_id)?;
+    let filter_driver = (auth.role == UserRole::Driver).then_some(actor_id);
+    let rows = sqlx::query(
+        r#"select id,lat,lon,accuracy_m,recorded_at_utc
+           from public.gps_checkpoints
+           where lot_id=$1 and ($2::uuid is null or driver_user_id=$2)
+           order by recorded_at_utc desc,id desc limit 501"#,
+    )
+    .bind(lot_id)
+    .bind(filter_driver)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    let items = rows.iter().take(500).rev().map(|row| {
+        Ok(json!({
+            "id":row.try_get::<Uuid,_>("id").map_err(ApiError::internal)?,
+            "lat":row.try_get::<f64,_>("lat").map_err(ApiError::internal)?,
+            "lon":row.try_get::<f64,_>("lon").map_err(ApiError::internal)?,
+            "accuracy_m":row.try_get::<f64,_>("accuracy_m").map_err(ApiError::internal)?,
+            "recorded_at_utc":row.try_get::<chrono::DateTime<chrono::Utc>,_>("recorded_at_utc").map_err(ApiError::internal)?,
+        }))
+    }).collect::<Result<Vec<_>, ApiError>>()?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(json!({"items":items,"truncated":rows.len()>500})))
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct GpsRequest {
     device_id: Uuid,
     lat: f64,
     lon: f64,
-    accuracy_m: f32,
-    recorded_at_utc: chrono::DateTime<chrono::Utc>,
+    accuracy_m: f64,
+    recorded_at_utc: String,
     device_sig: String,
 }
 
@@ -1484,36 +1570,16 @@ pub(crate) async fn gps_checkpoint(
         &state,
         &[UserRole::MineOperator, UserRole::Driver],
     )?;
+    let recorded_at = parse_gps_time(&request.recorded_at_utc, chrono::Utc::now())?;
     if !(-90.0..=90.0).contains(&request.lat)
         || !(-180.0..=180.0).contains(&request.lon)
         || !request.accuracy_m.is_finite()
-        || request.accuracy_m < 0.0
-        || (chrono::Utc::now() - request.recorded_at_utc)
-            .num_hours()
-            .unsigned_abs()
-            > 24
+        || !(0.0..=100_000.0).contains(&request.accuracy_m)
     {
         return Err(ApiError::unprocessable("INVALID_GPS_CHECKPOINT"));
     }
     let pool = require_pool(&state)?;
     let actor_id = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
-    let row =
-        sqlx::query("select driver_user_id,org_id,concession_geojson from public.lots where id=$1")
-            .bind(lot_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
-    let assigned: Option<Uuid> = row.try_get("driver_user_id").map_err(ApiError::internal)?;
-    let lot_org: Uuid = row.try_get("org_id").map_err(ApiError::internal)?;
-    if auth.role == UserRole::Driver && assigned != Some(actor_id) {
-        return Err(ApiError::forbidden("LOT_NOT_ASSIGNED"));
-    }
-    if auth.role == UserRole::MineOperator
-        && postgres::parse_uuid(&auth.org_id, "INVALID_ORG")? != lot_org
-    {
-        return Err(ApiError::forbidden("LOT_NOT_OWNED"));
-    }
     let payload = json!({
         "lot_id":lot_id,
         "device_id":request.device_id,
@@ -1530,16 +1596,22 @@ pub(crate) async fn gps_checkpoint(
         &request.device_sig,
     )
     .await?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let row = lock_gps_lot(&mut tx, lot_id).await?;
+    check_gps_lot_access(&row, &auth, actor_id)?;
     let concession: Value = row
         .try_get("concession_geojson")
         .map_err(ApiError::internal)?;
     let inside_corridor = point_in_geojson_polygon(request.lon, request.lat, &concession);
     let checkpoint_id = Uuid::new_v4();
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    sqlx::query(
+    let payload_hash = sha256_hex(&canonicalize(&payload).map_err(ApiError::internal)?);
+    let inserted = sqlx::query_scalar::<_, Uuid>(
         r#"insert into public.gps_checkpoints
-           (id,lot_id,driver_user_id,lat,lon,accuracy_m,recorded_at_utc,inside_corridor,device_sig)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
+           (id,lot_id,driver_user_id,lat,lon,accuracy_m,recorded_at_utc,inside_corridor,device_sig,payload_sha256)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+           on conflict (lot_id,driver_user_id,payload_sha256)
+               where payload_sha256 is not null do nothing
+           returning id"#,
     )
     .bind(checkpoint_id)
     .bind(lot_id)
@@ -1547,12 +1619,33 @@ pub(crate) async fn gps_checkpoint(
     .bind(request.lat)
     .bind(request.lon)
     .bind(request.accuracy_m)
-    .bind(request.recorded_at_utc)
+    .bind(recorded_at)
     .bind(inside_corridor)
     .bind(&request.device_sig)
-    .execute(&mut *tx)
+    .bind(&payload_hash)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+    if inserted.is_none() {
+        let previous = sqlx::query(
+            "select id, inside_corridor from public.gps_checkpoints where lot_id=$1 and driver_user_id=$2 and payload_sha256=$3",
+        )
+        .bind(lot_id)
+        .bind(actor_id)
+        .bind(&payload_hash)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+        let previous_id: Uuid = previous.try_get("id").map_err(ApiError::internal)?;
+        let previous_inside: Option<bool> = previous
+            .try_get("inside_corridor")
+            .map_err(ApiError::internal)?;
+        tx.commit().await.map_err(ApiError::internal)?;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({"checkpoint_id":previous_id,"inside_corridor":previous_inside})),
+        ));
+    }
     if inside_corridor {
         sqlx::query(
             r#"update public.contract_milestones set status='COMPLETED',completed_at_utc=now(),evidence_sig_hash=$2
@@ -1564,7 +1657,6 @@ pub(crate) async fn gps_checkpoint(
         .await
         .map_err(ApiError::internal)?;
     }
-    let payload_hash = sha256_hex(&canonicalize(&payload).map_err(ApiError::internal)?);
     postgres::append_audit(
         &mut tx,
         actor_id,

@@ -36,6 +36,8 @@ class SyncOutbox extends Table {
 
 class GpsCheckpoints extends Table {
   TextColumn get id => text()();
+  TextColumn get userId => text().nullable()();
+  TextColumn get deviceId => text().nullable()();
   TextColumn get lotId => text()();
   RealColumn get lat => real()();
   RealColumn get lon => real()();
@@ -94,8 +96,10 @@ class AppDatabase extends _$AppDatabase {
           native: const DriftNativeOptions(shareAcrossIsolates: true),
         ),
       );
+  AppDatabase.forTesting(super.executor);
+
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -108,6 +112,15 @@ class AppDatabase extends _$AppDatabase {
           await migrator.deleteTable(table.actualTableName);
         }
         await migrator.createAll();
+      } else if (from < 4) {
+        await migrator.addColumn(gpsCheckpoints, gpsCheckpoints.userId);
+        await migrator.addColumn(gpsCheckpoints, gpsCheckpoints.deviceId);
+        // Old queued signatures did not keep the signed timestamp precision or
+        // the account/device scope. Retain the records, but do not re-submit.
+        await customStatement(
+          "UPDATE gps_checkpoints SET sync_state='NEEDS_REVIEW' "
+          "WHERE sync_state='QUEUED_LOCAL'",
+        );
       }
     },
   );

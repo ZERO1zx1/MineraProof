@@ -16,6 +16,7 @@ import '../models/cose_qr_payload.dart';
 import '../services/api_service.dart';
 import '../services/device_signer.dart';
 import '../services/gps_tracker_service.dart';
+import '../services/gps_payload.dart';
 import '../services/nfc_service.dart';
 import '../services/sync_service.dart';
 import 'field_lot_entry_screen.dart';
@@ -28,7 +29,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _storage = FlutterSecureStorage();
   final _identifier = TextEditingController();
   final _password = TextEditingController();
@@ -40,6 +41,10 @@ class _HomeScreenState extends State<HomeScreen> {
   final http.Client _http = http.Client();
   AppDatabase? _database;
   GpsTrackerService? _gpsTracker;
+  Timer? _gpsRetryTimer;
+  Future<void>? _gpsFlush;
+  String? _userId;
+  String _gpsSyncLabel = '';
   String? _accessToken;
   String? _role;
   String _status = 'OFFLINE READY';
@@ -50,19 +55,37 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _restoreSession();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_restoreSession());
+  }
+
+  void _ensureGpsRetryTimer() {
+    _gpsRetryTimer ??= Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!_busy) unawaited(_flushGps());
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_busy) unawaited(_flushGps());
   }
 
   Future<void> _restoreSession() async {
     final token = await _storage.read(key: 'mp_access_token');
     final role = await _storage.read(key: 'mp_role');
+    final userId = await _storage.read(key: 'mp_user_id');
     if (!mounted) return;
     setState(() {
       _accessToken = token;
+      _userId = userId;
       _role = role;
       if (token != null) _status = 'SESSION RESTORED';
     });
-    if (token != null) await _loadLots(token);
+    if (token != null) {
+      _ensureGpsRetryTimer();
+      unawaited(_flushGps());
+      await _loadLots(token);
+    }
   }
 
   Future<void> _loadLots(String token) async {
@@ -100,6 +123,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _login() => _run(() async {
+    await _gpsTracker?.stop();
+    await _gpsFlush;
     final response = await _api.login(_identifier.text.trim(), _password.text);
     final token = response['access_token'] as String;
     final refresh = response['refresh_token'] as String;
@@ -129,10 +154,14 @@ class _HomeScreenState extends State<HomeScreen> {
     await _storage.write(key: 'mp_device_id', value: deviceId);
     setState(() {
       _accessToken = token;
+      _userId = userId;
       _role = role;
       _status = 'ONLINE · $role';
+      _gpsSyncLabel = '';
       _result = {'role': role, 'session': 'stored in Android secure storage'};
     });
+    _ensureGpsRetryTimer();
+    unawaited(_flushGps());
     await _loadLots(token);
   });
 
@@ -145,12 +174,16 @@ class _HomeScreenState extends State<HomeScreen> {
   });
 
   Future<void> _captureGps() => _run(() async {
-    final token = _accessToken;
-    if (token == null) {
+    final userId = _userId;
+    final lotId = _lotId.text.trim();
+    final deviceId = await _storage.read(key: 'mp_device_id');
+    if (userId == null || _accessToken == null) {
       throw const ApiException(401, 'LOGIN_REQUIRED');
     }
-    if (_lotId.text.trim().isEmpty) {
-      throw const FormatException('Lot UUID required');
+    if (deviceId == null ||
+        lotId.isEmpty ||
+        !['DRIVER', 'MINE_OPERATOR'].contains(_role)) {
+      throw const FormatException('ASSIGNED_GPS_LOT_REQUIRED');
     }
     if (!await Geolocator.isLocationServiceEnabled()) {
       throw const FormatException('Location service is disabled');
@@ -166,20 +199,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final point = await Geolocator.getCurrentPosition(
       locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
     );
-    final recordedAt = DateTime.now().toUtc();
-    final deviceId = await _storage.read(key: 'mp_device_id');
-    if (deviceId == null) {
-      throw const FormatException('Device key is not provisioned');
-    }
-    final payload = <String, dynamic>{
-      'lot_id': _lotId.text.trim(),
-      'device_id': deviceId,
-      'lat': point.latitude,
-      'lon': point.longitude,
-      'accuracy_m': point.accuracy,
-      'recorded_at_utc': recordedAt.toIso8601String(),
-    };
-    final signature = await _signer.signPassportPayload(payload);
+    final recordedAt = gpsRecordedAt(point.timestamp);
+    final signature = await _signer.signPassportPayload(
+      gpsPayload(
+        lotId: lotId,
+        deviceId: deviceId,
+        lat: point.latitude,
+        lon: point.longitude,
+        accuracyM: point.accuracy,
+        recordedAtUtc: recordedAt,
+      ),
+    );
     final checkpointId = const Uuid().v7();
     final database = _database ??= AppDatabase();
     await database
@@ -187,47 +217,72 @@ class _HomeScreenState extends State<HomeScreen> {
         .insert(
           GpsCheckpointsCompanion.insert(
             id: checkpointId,
-            lotId: _lotId.text.trim(),
+            lotId: lotId,
+            userId: Value(userId),
+            deviceId: Value(deviceId),
             lat: point.latitude,
             lon: point.longitude,
             accuracyM: point.accuracy,
             recordedAtUtc: recordedAt,
             deviceSig: signature,
-            syncState: const Value('QUEUED_LOCAL'),
           ),
-          mode: InsertMode.insertOrIgnore,
         );
-    Map<String, dynamic> response;
-    try {
-      response = await _api.postGpsCheckpoint(
-        bearerToken: token,
-        lotId: _lotId.text.trim(),
-        deviceId: deviceId,
-        lat: point.latitude,
-        lon: point.longitude,
-        accuracyM: point.accuracy,
-        recordedAtUtc: recordedAt,
-        deviceSignature: signature,
-      );
-      await (database.update(
-        database.gpsCheckpoints,
-      )..where((row) => row.id.equals(checkpointId))).write(
-        const GpsCheckpointsCompanion(syncState: Value('SYNCED_SERVER')),
-      );
-    } on Object {
-      response = {
-        'checkpoint_id': checkpointId,
-        'sync_state': 'QUEUED_LOCAL',
-        'recorded_at_utc': recordedAt.toIso8601String(),
-      };
-    }
+    await _flushGps();
+    if (!mounted) return;
+    final stored = await (database.select(
+      database.gpsCheckpoints,
+    )..where((row) => row.id.equals(checkpointId))).getSingle();
+    if (!mounted) return;
     setState(() {
-      _status = response['sync_state'] == 'QUEUED_LOCAL'
-          ? 'GPS SIGNED · OFFLINE QUEUE'
-          : 'GPS SIGNED & SYNCED';
-      _result = response;
+      _status = stored.syncState;
+      _result = {'checkpoint_id': checkpointId, 'sync_state': stored.syncState};
     });
   });
+
+  Future<void> _flushGps() {
+    final pending = _gpsFlush;
+    if (pending != null) return pending;
+    final run = _uploadGps().whenComplete(() => _gpsFlush = null);
+    _gpsFlush = run;
+    return run;
+  }
+
+  Future<void> _uploadGps() async {
+    final userId = _userId;
+    final token = _accessToken;
+    if (!mounted ||
+        userId == null ||
+        token == null ||
+        !['DRIVER', 'MINE_OPERATOR'].contains(_role)) {
+      return;
+    }
+    try {
+      final deviceId = await _storage.read(key: 'mp_device_id');
+      if (!mounted || deviceId == null) return;
+      final sync = SyncService(
+        widget.config,
+        _database ??= AppDatabase(),
+        _http,
+      );
+      if (!await sync.hasQueuedGps(userId, deviceId)) return;
+      final activeToken = await _api.ensureAccessToken(token);
+      if (!mounted || userId != _userId) return;
+      _accessToken = activeToken;
+      final rejected = await sync.pushQueuedGps(activeToken, userId, deviceId);
+      if (!mounted) return;
+      setState(
+        () => _gpsSyncLabel = rejected > 0
+            ? 'GPS: $rejected цэгийг шалгах шаардлагатай'
+            : 'GPS сервертэй синк хийсэн',
+      );
+    } on Object {
+      if (mounted) {
+        setState(
+          () => _gpsSyncLabel = 'GPS утсанд хадгалагдсан · дахин оролдоно',
+        );
+      }
+    }
+  }
 
   Future<void> _scanQr() async {
     final value = await showModalBottomSheet<String>(
@@ -461,7 +516,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (token == null || deviceId == null) {
       throw const ApiException(401, 'LOGIN_REQUIRED');
     }
-    token = await _api.ensureAccessToken(token);
+    await _flushGps();
+    token = await _api.ensureAccessToken(_accessToken ?? token);
     await _storage.write(key: 'mp_access_token', value: token);
     if (mounted) setState(() => _accessToken = token);
     final database = _database ??= AppDatabase();
@@ -491,7 +547,8 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       return;
     }
-    if (_role != 'DRIVER' || _lotId.text.trim().isEmpty) {
+    final userId = _userId;
+    if (_role != 'DRIVER' || userId == null || _lotId.text.trim().isEmpty) {
       throw const FormatException('ASSIGNED_DRIVER_LOT_REQUIRED');
     }
     final deviceId = await _storage.read(key: 'mp_device_id');
@@ -499,7 +556,14 @@ class _HomeScreenState extends State<HomeScreen> {
       throw const FormatException('DEVICE_KEY_NOT_PROVISIONED');
     }
     final tracker = GpsTrackerService(_database ??= AppDatabase(), _signer);
-    await tracker.start(lotId: _lotId.text.trim(), deviceId: deviceId);
+    await tracker.start(
+      lotId: _lotId.text.trim(),
+      deviceId: deviceId,
+      userId: userId,
+      onQueued: () {
+        if (mounted && !_busy) unawaited(_flushGps());
+      },
+    );
     _gpsTracker = tracker;
     setState(() {
       _status = 'LIVE GPS · 10s / 25m';
@@ -513,15 +577,21 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _gpsRetryTimer?.cancel();
     _identifier.dispose();
     _password.dispose();
     _lotCode.dispose();
     _lotId.dispose();
     final tracker = _gpsTracker;
-    if (tracker != null) unawaited(tracker.stop());
     final database = _database;
-    if (database != null) unawaited(database.close());
-    _http.close();
+    final pending = _gpsFlush;
+    unawaited(() async {
+      await tracker?.stop();
+      await pending;
+      await database?.close();
+      _http.close();
+    }());
     super.dispose();
   }
 
@@ -540,6 +610,7 @@ class _HomeScreenState extends State<HomeScreen> {
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
+          if (_gpsSyncLabel.isNotEmpty) Text(_gpsSyncLabel),
           Text(
             'Талбайн баталгааны төв',
             style: Theme.of(

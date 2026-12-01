@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import 'package:http/http.dart' as http;
 import '../core/app_config.dart';
 import '../models/app_database.dart';
+import 'gps_payload.dart';
 
 enum SyncBarState {
   online,
@@ -46,24 +47,34 @@ class SyncService {
     required DateTime recordedAtUtc,
     required String deviceSignature,
   }) async {
-    final response = await client.post(
-      config.apiBaseUrl.resolve('/api/v1/lots/$lotId/gps'),
-      headers: {
-        'authorization': 'Bearer $bearerToken',
-        'content-type': 'application/json',
-      },
-      body: jsonEncode({
-        'device_id': deviceId,
-        'lat': lat,
-        'lon': lon,
-        'accuracy_m': accuracyM,
-        'recorded_at_utc': recordedAtUtc.toUtc().toIso8601String(),
-        'device_sig': deviceSignature,
-      }),
-    );
+    final payload = gpsPayload(
+      lotId: lotId,
+      deviceId: deviceId,
+      lat: lat,
+      lon: lon,
+      accuracyM: accuracyM,
+      recordedAtUtc: recordedAtUtc,
+    )..remove('lot_id');
+    payload['device_sig'] = deviceSignature;
+    final response = await client
+        .post(
+          config.apiBaseUrl.resolve('/api/v1/lots/$lotId/gps'),
+          headers: {
+            'authorization': 'Bearer $bearerToken',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 12));
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      final body = jsonDecode(response.body) as Map<String, dynamic>;
-      throw StateError(body['code']?.toString() ?? 'GPS_SYNC_FAILED');
+      String? code;
+      try {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        code = body['code']?.toString();
+      } on Object {
+        // A proxy error can be HTML; its status remains usable.
+      }
+      throw GpsUploadException(response.statusCode, code);
     }
   }
 
@@ -142,7 +153,6 @@ class SyncService {
           )..where((row) => row.idempotencyKey.equals(idempotencyKey))).go();
         }
       }
-      await _drainGps(bearerToken, deviceId);
       await _drainMessages(bearerToken);
       return SyncBarState.online;
     } catch (_) {
@@ -150,29 +160,54 @@ class SyncService {
     }
   }
 
-  Future<void> _drainGps(String bearerToken, String deviceId) async {
-    final points =
-        await (database.select(database.gpsCheckpoints)
-              ..where((row) => row.syncState.equals('QUEUED_LOCAL'))
-              ..orderBy([(row) => OrderingTerm.asc(row.recordedAtUtc)]))
-            .get();
-    for (final point in points) {
-      await pushGpsCheckpoint(
-        bearerToken: bearerToken,
-        lotId: point.lotId,
-        deviceId: deviceId,
-        lat: point.lat,
-        lon: point.lon,
-        accuracyM: point.accuracyM,
-        recordedAtUtc: point.recordedAtUtc,
-        deviceSignature: point.deviceSig,
-      );
-      await (database.update(
-        database.gpsCheckpoints,
-      )..where((row) => row.id.equals(point.id))).write(
-        const GpsCheckpointsCompanion(syncState: Value('SYNCED_SERVER')),
-      );
+  Future<bool> hasQueuedGps(String userId, String deviceId) async =>
+      (await _queuedGps(userId, deviceId, limit: 1)).isNotEmpty;
+
+  Future<List<GpsCheckpoint>> _queuedGps(
+    String userId,
+    String deviceId, {
+    required int limit,
+  }) =>
+      (database.select(database.gpsCheckpoints)
+            ..where(
+              (row) =>
+                  row.syncState.equals('QUEUED_LOCAL') &
+                  row.userId.equals(userId) &
+                  row.deviceId.equals(deviceId),
+            )
+            ..orderBy([(row) => OrderingTerm.asc(row.recordedAtUtc)])
+            ..limit(limit))
+          .get();
+
+  Future<int> pushQueuedGps(
+    String bearerToken,
+    String userId,
+    String deviceId,
+  ) async {
+    var rejected = 0;
+    for (final point in await _queuedGps(userId, deviceId, limit: 50)) {
+      var status = 'SYNCED_SERVER';
+      try {
+        await pushGpsCheckpoint(
+          bearerToken: bearerToken,
+          lotId: point.lotId,
+          deviceId: deviceId,
+          lat: point.lat,
+          lon: point.lon,
+          accuracyM: point.accuracyM,
+          recordedAtUtc: point.recordedAtUtc,
+          deviceSignature: point.deviceSig,
+        );
+      } on GpsUploadException catch (error) {
+        if (!error.permanent) rethrow;
+        status = 'NEEDS_REVIEW';
+        rejected++;
+      }
+      await (database.update(database.gpsCheckpoints)
+            ..where((row) => row.id.equals(point.id)))
+          .write(GpsCheckpointsCompanion(syncState: Value(status)));
     }
+    return rejected;
   }
 
   Future<void> _drainMessages(String bearerToken) async {
@@ -205,4 +240,13 @@ class SyncService {
           );
     }
   }
+}
+
+class GpsUploadException implements Exception {
+  const GpsUploadException(this.status, this.code);
+  final int status;
+  final String? code;
+  bool get permanent =>
+      [400, 403, 404, 409, 422].contains(status) ||
+      (status == 401 && code == 'DEVICE_KEY_NOT_REGISTERED');
 }

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
+import { DriverTrack } from "@/components/driver-track";
 import { SignerSetup } from "@/components/signer-setup";
 import { signPayload } from "@/lib/browser-signer";
 import { canonicalBytes, sha256, toHex } from "@/lib/crypto-jcs";
@@ -177,6 +178,9 @@ export function RolePortal({ role }: { role: Role }) {
           </button>
         </div>
       </section>
+      {!!lotId && (role === "MINE_OPERATOR" || role === "DRIVER") && (
+        <DriverTrack key={lotId} lotId={lotId} />
+      )}
       <div className="data-grid" style={{ marginTop: 20 }}>
         {role === "MINE_OPERATOR" && (
           <MineWorkbench
