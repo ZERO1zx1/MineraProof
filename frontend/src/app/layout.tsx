@@ -40,7 +40,7 @@ export default function RootLayout({
             <small>v1.0</small>
           </Link>
           <nav aria-label="Үндсэн цэс">
-            <Link href="/#solution">Шийдэл</Link>
+            <Link href="/passport-app">Паспорт mini app</Link>
             <Link href="/#security">Аюулгүй байдал</Link>
             <Link href="/verify">PDF шалгах</Link>
           </nav>
@@ -48,7 +48,7 @@ export default function RootLayout({
             <Link className="button secondary compact" href="/login">
               Нэвтрэх
             </Link>
-            <Link className="button primary compact" href="/#lookup">
+            <Link className="button primary compact" href="/passport-app">
               Паспорт шалгах
             </Link>
           </div>

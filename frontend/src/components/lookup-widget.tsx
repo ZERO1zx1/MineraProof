@@ -10,7 +10,7 @@ export function LookupWidget() {
   const [scanning, setScanning] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
-  const attempt = useRef({ id: 0 }).current;
+  const attempt = useRef(0);
   const router = useRouter();
 
   function submit(event: FormEvent) {
@@ -25,7 +25,7 @@ export function LookupWidget() {
   }
 
   function closeScanner() {
-    ++attempt.id;
+    ++attempt.current;
     stream.current?.getTracks().forEach((track) => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
@@ -34,11 +34,11 @@ export function LookupWidget() {
 
   useEffect(() => {
     return () => {
-      ++attempt.id;
+      attempt.current = attempt.current + 1;
       stream.current?.getTracks().forEach((track) => track.stop());
       stream.current = null;
     };
-  }, [attempt]);
+  }, []);
 
   async function scanQr() {
     const Detector = (
@@ -57,7 +57,7 @@ export function LookupWidget() {
       return;
     }
     if (scanning) return;
-    const id = ++attempt.id;
+    const id = ++attempt.current;
     setError("");
     setScanning(true);
     try {
@@ -65,7 +65,7 @@ export function LookupWidget() {
         video: { facingMode: "environment" },
         audio: false,
       });
-      if (id !== attempt.id || !video.current) {
+      if (id !== attempt.current || !video.current) {
         acquired.getTracks().forEach((track) => track.stop());
         return;
       }
@@ -75,28 +75,43 @@ export function LookupWidget() {
       await player.play();
       const detector = new Detector({ formats: ["qr_code"] });
       const deadline = Date.now() + 30_000;
-      while (id === attempt.id && Date.now() < deadline) {
+      while (id === attempt.current && Date.now() < deadline) {
         const codes = await detector.detect(player);
-        if (id !== attempt.id) return;
+        if (id !== attempt.current) return;
         if (codes[0]?.rawValue) {
           const raw = codes[0].rawValue;
           const parsed = URL.canParse(raw) ? new URL(raw) : null;
-          const code = passportCode(parsed?.pathname.split("/").filter(Boolean).at(-1) || raw);
-          if (code) {
-            setValue(code);
-            router.push(`/passport/${encodeURIComponent(code)}`);
-          } else {
-            setError("QR дотор хүчинтэй багцын код алга.");
+          const linked = parsed && ["http:", "https:"].includes(parsed.protocol)
+            ? parsed.pathname.match(/^\/passport\/([^/]+)\/?$/)?.[1] : null;
+          let code = passportCode(linked || raw);
+          if (!code) {
+            acquired.getTracks().forEach((track) => track.stop());
+            try {
+              const { checkSignedQr } = await import("@/lib/qr-passport");
+              code = await checkSignedQr(raw, async (lot, revision) => {
+                const response = await fetch(`/api/public/qr-trust/${lot}/${revision}`, {
+                  cache: "no-store", signal: AbortSignal.timeout(7_000),
+                });
+                if (!response.ok) throw new Error("QR_TRUST");
+                return response.json();
+              });
+            } catch {
+              if (id === attempt.current) setError("QR баталгаажсангүй. Кодоо гараар оруулах эсвэл холболтоо шалгана уу.");
+              return;
+            }
           }
+          if (id !== attempt.current) return;
+          setValue(code);
+          router.push(`/passport/${encodeURIComponent(code)}`);
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
-      if (id === attempt.id) setError("QR унших хугацаа дууслаа.");
+      if (id === attempt.current) setError("QR унших хугацаа дууслаа.");
     } catch {
-      if (id === attempt.id) setError("Камер нээх эсвэл QR унших боломжгүй байна. Кодоо гараар оруулна уу.");
+      if (id === attempt.current) setError("Камер нээх эсвэл QR унших боломжгүй байна. Кодоо гараар оруулна уу.");
     } finally {
-      if (id === attempt.id) closeScanner();
+      if (id === attempt.current) closeScanner();
     }
   }
 

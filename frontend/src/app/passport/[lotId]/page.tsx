@@ -39,7 +39,7 @@ export default async function PassportPage({
           <strong>{error === "LOT_NOT_FOUND" ? "Ачилт олдсонгүй" : "Бүртгэлтэй холбогдсонгүй"}</strong>
           <p>{error === "LOT_NOT_FOUND" ? "Код эсвэл лицензийн дугаараа шалгана уу." : "Түр хүлээгээд дахин оролдоно уу."}</p>
         </div>
-        <Link className="button secondary" href="/#lookup">
+        <Link className="button secondary" href="/passport-app">
           ← Дахин хайх
         </Link>
       </div>
@@ -84,7 +84,7 @@ export default async function PassportPage({
         <Link className="button secondary" href={{ pathname: "/verify", query: { lot: passport.lotCode } }}>
           Энэ ачилтын PDF шалгах
         </Link>
-        <Link className="button secondary" href="/#lookup">
+        <Link className="button secondary" href="/passport-app">
           Өөр паспорт
         </Link>
       </div>

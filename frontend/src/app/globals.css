@@ -1020,3 +1020,11 @@ footer strong {
 @media (max-width: 620px) {
   .website-steps { grid-template-columns: 1fr; }
 }
+
+.mini-passport { width: min(100% - 28px, 39rem); }
+.mini-passport .lookup { margin-block: 0 14px; }
+.mini-passport .mini-options { margin-block: 0 14px; }
+.mini-options h2 { margin: 0; font-size: 1.25rem; }
+.mini-passport .button, .mini-passport .text-button { min-block-size: 44px; }
+.app-install summary { cursor: pointer; font-weight: 700; }
+.app-install > :not(summary) { margin-block: 12px 0; }
