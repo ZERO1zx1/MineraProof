@@ -36,6 +36,7 @@ services:
         MINERAPROOF_ALLOW_LOOPBACK_HTTP: "true"
     environment:
       API_BASE_URL: http://api:8080
+      MINERAPROOF_WEB_DEMO: "1"
       MINERAPROOF_ALLOW_LOOPBACK_HTTP: "true"
     ports: ["127.0.0.1:13000:3000"]
     depends_on:

@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { passportCode } from "@/lib/passport-code";
 
 export function LookupWidget() {
   const [value, setValue] = useState("");
@@ -9,16 +10,13 @@ export function LookupWidget() {
   const [scanning, setScanning] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
-  const attempt = useRef<number>(0);
+  const attempt = useRef({ id: 0 }).current;
   const router = useRouter();
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const normalized = value.trim().toUpperCase().normalize("NFC");
-    if (
-      !/^MN-[A-Z]{2}-\d{4}-\d{4}$/.test(normalized) &&
-      !/^MV-\d{4,}$/.test(normalized)
-    ) {
+    const normalized = passportCode(value);
+    if (!normalized) {
       setError("LOT-ID (MN-CU-2026-0001) эсвэл MV лиценз оруулна уу.");
       return;
     }
@@ -27,7 +25,7 @@ export function LookupWidget() {
   }
 
   function closeScanner() {
-    ++attempt.current;
+    ++attempt.id;
     stream.current?.getTracks().forEach((track) => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
@@ -36,11 +34,11 @@ export function LookupWidget() {
 
   useEffect(() => {
     return () => {
-      ++attempt.current;
+      ++attempt.id;
       stream.current?.getTracks().forEach((track) => track.stop());
       stream.current = null;
     };
-  }, []);
+  }, [attempt]);
 
   async function scanQr() {
     const Detector = (
@@ -54,12 +52,12 @@ export function LookupWidget() {
     ).BarcodeDetector;
     if (!Detector || !navigator.mediaDevices?.getUserMedia) {
       setError(
-        "Энэ browser QR camera API дэмжихгүй байна. Android app эсвэл код оруулахыг ашиглана уу.",
+        "Энэ хөтөч камераар QR унших боломжгүй. Кодыг гараар оруулна уу.",
       );
       return;
     }
     if (scanning) return;
-    const id = ++attempt.current;
+    const id = ++attempt.id;
     setError("");
     setScanning(true);
     try {
@@ -67,7 +65,7 @@ export function LookupWidget() {
         video: { facingMode: "environment" },
         audio: false,
       });
-      if (id !== attempt.current || !video.current) {
+      if (id !== attempt.id || !video.current) {
         acquired.getTracks().forEach((track) => track.stop());
         return;
       }
@@ -77,16 +75,15 @@ export function LookupWidget() {
       await player.play();
       const detector = new Detector({ formats: ["qr_code"] });
       const deadline = Date.now() + 30_000;
-      while (id === attempt.current && Date.now() < deadline) {
+      while (id === attempt.id && Date.now() < deadline) {
         const codes = await detector.detect(player);
-        if (id !== attempt.current) return;
+        if (id !== attempt.id) return;
         if (codes[0]?.rawValue) {
           const raw = codes[0].rawValue;
           const parsed = URL.canParse(raw) ? new URL(raw) : null;
-          const code = (parsed?.pathname.split("/").filter(Boolean).at(-1) || raw)
-            .toUpperCase().normalize("NFC");
-          setValue(code);
-          if (/^MN-[A-Z]{2}-\d{4}-\d{4}$/.test(code)) {
+          const code = passportCode(parsed?.pathname.split("/").filter(Boolean).at(-1) || raw);
+          if (code) {
+            setValue(code);
             router.push(`/passport/${encodeURIComponent(code)}`);
           } else {
             setError("QR дотор хүчинтэй багцын код алга.");
@@ -95,11 +92,11 @@ export function LookupWidget() {
         }
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
-      if (id === attempt.current) setError("QR унших хугацаа дууслаа.");
+      if (id === attempt.id) setError("QR унших хугацаа дууслаа.");
     } catch {
-      if (id === attempt.current) setError("Камер нээх эсвэл QR унших боломжгүй байна. Кодоо гараар оруулна уу.");
+      if (id === attempt.id) setError("Камер нээх эсвэл QR унших боломжгүй байна. Кодоо гараар оруулна уу.");
     } finally {
-      if (id === attempt.current) closeScanner();
+      if (id === attempt.id) closeScanner();
     }
   }
 
@@ -126,14 +123,14 @@ export function LookupWidget() {
         aria-live="polite"
       >
         {error ||
-          "Production registry-ийн public passport endpoint-оос шууд шалгана."}
+          "Хайлт хийхэд нэвтрэх шаардлагагүй."}
       </p>
       <div className="inline-actions">
         <button type="button" className="text-button" onClick={scanQr} disabled={scanning}>
           ▣ QR камер уншуулах
         </button>
         <a className="text-button" href="/verify">
-          ⌁ 1-byte PDF tamper шалгах
+          ⌁ PDF тайлан шалгах
         </a>
       </div>
       <div className="scanner-sheet" hidden={!scanning} style={scanning ? undefined : { display: "none" }}>

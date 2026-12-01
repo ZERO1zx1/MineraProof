@@ -1,6 +1,7 @@
 "use client";
 
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
+import { passportCode } from "@/lib/passport-code";
 import { classifyPdf, type PdfRegistry } from "@/lib/pdf-commitment";
 
 type Classified = ReturnType<typeof classifyPdf>;
@@ -10,7 +11,14 @@ type Result =
   | (Classified & { lot: string; hash: string });
 type WorkerReply = { ok: boolean; hash?: string; code?: string };
 
-export function PdfVerifier({ initialLot = "" }: { initialLot?: string }) {
+const demoCases = [
+  { label: "Шинэ тайлан", sample: "current", lot: "MN-CU-2026-0001" },
+  { label: "Өмнөх тайлан", sample: "original", lot: "MN-CU-2026-0001" },
+  { label: "Таарахгүй файл", sample: "mismatch", lot: "MN-CU-2026-0001" },
+  { label: "Хүчингүй тайлан", sample: "current", lot: "MN-CU-2026-0002" },
+] as const;
+
+export function PdfVerifier({ initialLot = "", allowDemo = false }: { initialLot?: string; allowDemo?: boolean }) {
   const worker = useRef<Worker | null>(null);
   const request = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -19,6 +27,7 @@ export function PdfVerifier({ initialLot = "" }: { initialLot?: string }) {
 
   function clearPending() {
     request.current?.abort();
+    request.current = null;
     worker.current?.terminate();
     worker.current = null;
   }
@@ -31,15 +40,19 @@ export function PdfVerifier({ initialLot = "" }: { initialLot?: string }) {
   function verify(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     clearPending();
-    const code = lotCode.trim().toUpperCase().normalize("NFC");
-    if (!/^(?:MN-[A-Z]{2}-\d{4}-\d{4}|MV-\d{4,})$/.test(code))
+    const code = passportCode(lotCode);
+    if (!code)
       return setResult({ state: "ERROR", code: "Ачилтын дугаараа шалгана уу." });
     const file = fileInput.current?.files?.[0];
     if (!file) return setResult({ state: "ERROR", code: "PDF файл сонгоно уу." });
-    if (!window.isSecureContext || !crypto.subtle)
-      return setResult({ state: "ERROR", code: "HTTPS холболтоор нээнэ үү." });
     const controller = new AbortController();
     request.current = controller;
+    checkFile(file, code, controller);
+  }
+
+  function checkFile(file: File, code: string, controller: AbortController) {
+    if (!window.isSecureContext || !globalThis.crypto?.subtle)
+      return setResult({ state: "ERROR", code: "HTTPS холболтоор нээнэ үү." });
     try {
       const job = new Worker("/pdf-hash-worker.js");
       worker.current = job;
@@ -76,6 +89,27 @@ export function PdfVerifier({ initialLot = "" }: { initialLot?: string }) {
     }
   }
 
+  async function verifyDemo(demo: typeof demoCases[number]) {
+    clearPending();
+    if (fileInput.current) fileInput.current.value = "";
+    setLotCode(demo.lot);
+    setResult({ state: "HASHING" });
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const response = await fetch(`/api/demo/reports/${demo.sample}`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("DEMO_UNAVAILABLE");
+      const file = new File([await response.blob()], `demo-${demo.sample}.pdf`, { type: "application/pdf" });
+      if (!controller.signal.aborted) checkFile(file, demo.lot, controller);
+    } catch {
+      if (!controller.signal.aborted)
+        setResult({ state: "ERROR", code: "Жишээ файлыг татаж чадсангүй. Демо API-г шалгана уу." });
+    }
+  }
+
   function changeLot(event: ChangeEvent<HTMLInputElement>) {
     clearPending();
     setLotCode(event.target.value);
@@ -84,6 +118,20 @@ export function PdfVerifier({ initialLot = "" }: { initialLot?: string }) {
 
   return (
     <div className="panel form-stack">
+      {allowDemo && (
+        <section className="demo-picker" aria-labelledby="demo-cases">
+          <span className="eyebrow">ЗОХИОМОЛ ӨГӨГДӨЛ</span>
+          <h2 id="demo-cases">Дөрвөн жишээ</h2>
+          <p className="form-help">Товч дарахад жишээ PDF-ийг бодит шалгагчаар шалгана. Хүлээх зуур өөр жишээ сонгож болно.</p>
+          <div className="demo-buttons">
+            {demoCases.map((demo) => (
+              <button type="button" className="button secondary" key={demo.label} onClick={() => void verifyDemo(demo)}>
+                {demo.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       <form className="form-stack" onSubmit={verify}>
         <div className="field">
           <label htmlFor="verify-lot">Ачилтын дугаар / MV лиценз</label>
@@ -98,7 +146,7 @@ export function PdfVerifier({ initialLot = "" }: { initialLot?: string }) {
         <button className="button primary" disabled={result.state === "HASHING"}>Тайлан шалгах</button>
       </form>
       <ResultBanner result={result} />
-      <p className="form-help">Файл болон хэш нь утас эсвэл компьютерээс чинь гарахгүй. Зөвхөн ачилтын бүртгэл татна. Энэ шалгалт шинжилгээний дүн үнэн эсэхийг батлахгүй.</p>
+      <p className="form-help">Өөрийн PDF болон түүний хэшийг сервер рүү илгээхгүй. Зөвхөн ачилтын бүртгэл татна. Энэ шалгалт шинжилгээний дүн үнэн эсэхийг батлахгүй.</p>
     </div>
   );
 }

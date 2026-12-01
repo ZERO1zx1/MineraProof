@@ -13,7 +13,10 @@ import time
 
 
 LOT = "MN-CU-2026-0001"
-REVISIONS = f"/api/v1/public/passport/{LOT}/pdf-revisions"
+VOIDED_LOT = "MN-CU-2026-0002"
+
+def revision_path(lot):
+    return f"/api/v1/public/passport/{lot}/pdf-revisions"
 FIXTURES = Path(__file__).resolve().parents[1] / "backend/api-gateway/fixtures/demo-reports"
 MAX_BODY = 16 * 1024
 
@@ -46,9 +49,9 @@ def wait_for_api(process, port):
     raise RuntimeError("local demo did not start within 15 seconds")
 
 
-def expected_history(voided):
+def expected_history(voided, lot=LOT):
     return {
-        "lotCode": LOT,
+        "lotCode": lot,
         "truncated": False,
         "items": [
             {
@@ -63,7 +66,7 @@ def expected_history(voided):
 
 def check_history(port, expected):
     start = time.perf_counter_ns()
-    if get_json(port, REVISIONS) != expected:
+    if get_json(port, revision_path(expected["lotCode"])) != expected:
         raise RuntimeError("unexpected PDF history or public response fields")
     return (time.perf_counter_ns() - start) / 1_000_000
 
@@ -87,6 +90,7 @@ def run_case(binary, port, voided, samples, workers):
                 raise RuntimeError("local demo did not report synthetic readiness")
             expected = expected_history(voided)
             check_history(port, expected)
+            check_history(port, expected_history(True, VOIDED_LOT))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 latencies = sorted(pool.map(lambda _: check_history(port, expected), range(samples)))
         finally:

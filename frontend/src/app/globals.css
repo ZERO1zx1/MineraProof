@@ -985,3 +985,38 @@ footer strong {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Public registry: task-first layout and stage-only sample controls. */
+.hero-actions,
+.passport-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
+.hero-copy > .demo-note {
+  margin: 14px 0 0;
+  color: #ffc873;
+  font-size: .86rem;
+}
+.website-steps {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.demo-picker {
+  background: linear-gradient(145deg, rgba(245, 158, 11, .11), transparent 70%), var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: clamp(16px, 3vw, 24px);
+}
+.demo-picker h2 { margin: 4px 0; font-size: clamp(1.25rem, 4vw, 1.6rem); }
+.demo-buttons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-block-start: 14px;
+}
+.demo-buttons button { min-block-size: 44px; white-space: normal; }
+.passport-actions a { min-block-size: 44px; white-space: normal; }
+@media (max-width: 620px) {
+  .website-steps { grid-template-columns: 1fr; }
+}

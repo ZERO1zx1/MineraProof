@@ -83,6 +83,11 @@ async fn main() -> anyhow::Result<()> {
         let state = AppState::new(config);
         let voided = env::var("MINERAPROOF_DEMO_VOIDED").is_ok_and(|value| value == "1");
         state.seed_demo_report_history(demo_lot(), voided).await;
+        let mut withdrawn = demo_lot();
+        withdrawn.id = Uuid::from_u128(0x018f84dc_aaaa_7bbb_8ccc_000000000002);
+        withdrawn.lot_code = "MN-CU-2026-0002".to_owned();
+        withdrawn.mv_license = "MV-000002".to_owned();
+        state.seed_demo_report_history(withdrawn, true).await;
         tracing::info!("Using an isolated in-memory store with a synthetic passport");
         (state, None)
     } else if let Ok(database_url) = env::var("DATABASE_URL") {

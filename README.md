@@ -25,9 +25,7 @@ Requirements for the bundled launcher: Docker Compose, `curl`, `openssl`, and `u
 
 Open `http://127.0.0.1:3000`. The production database starts empty by design. Use the one-time `BOOTSTRAP_TOKEN` from the server-side `.env` at `/setup`, then provision organizations/users at `/key-setup` and log in at `/login`.
 
-For a quick public lookup, run `./mineraproof demo` and open the sample passport at
-`http://127.0.0.1:13000/passport/MN-CU-2026-0001`. The demo uses an independent
-in-memory API and a synthetic passport. Stop it with `./mineraproof demo-down`.
+For a quick public demo, run `./mineraproof demo` and open `http://127.0.0.1:13000/`. Choose the sample passport or try all four PDF checks without restarting the server. After building the images, rehearse offline with `./mineraproof demo --no-build`. Stop with `./mineraproof demo-down`. See the [Mongolian web demo guide](docs/WEB_DEMO_MN.md).
 
 Useful launcher commands:
 

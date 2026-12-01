@@ -280,6 +280,7 @@ impl AppState {
         ];
         let mut store = self.store.write().await;
         store.lot_codes.insert(lot.lot_code.clone(), lot.id);
+        store.lot_codes.insert(lot.mv_license.clone(), lot.id);
         store.demo_pdf_history.insert(lot.id, history);
         store.lots.insert(lot.id, lot);
     }
@@ -309,6 +310,7 @@ pub fn app(state: AppState) -> Router {
 
     Router::new()
         .route("/healthz", get(health))
+        .route("/api/v1/demo/reports/{sample}", get(demo_report))
         .route("/readyz", get(ready))
         .route("/api/v1/auth/bootstrap", post(auth::bootstrap))
         .route("/api/v1/auth/login", post(auth::login))
@@ -484,6 +486,29 @@ async fn rate_limit(State(state): State<AppState>, request: Request<Body>, next:
 
 async fn health() -> Json<Value> {
     Json(json!({"status":"ok","service":"mineraproof-api-gateway"}))
+}
+
+async fn demo_report(
+    State(state): State<AppState>,
+    Path(sample): Path<String>,
+) -> Result<Response, ApiError> {
+    if !state.config.demo_mode || state.pool.is_some() {
+        return Err(ApiError::not_found("REPORT_NOT_FOUND"));
+    }
+    let pdf: &'static [u8] = match sample.as_str() {
+        "original" => include_bytes!("../fixtures/demo-reports/assay-rev1-syn.pdf"),
+        "current" => include_bytes!("../fixtures/demo-reports/assay-rev2-syn.pdf"),
+        "mismatch" => include_bytes!("../fixtures/demo-reports/assay-mismatch-syn.pdf"),
+        _ => return Err(ApiError::not_found("REPORT_NOT_FOUND")),
+    };
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/pdf"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        pdf,
+    )
+        .into_response())
 }
 
 async fn ready(State(state): State<AppState>) -> impl IntoResponse {
@@ -1231,6 +1256,28 @@ mod tests {
             demo_mode: false,
             ..ApiConfig::default()
         }
+    }
+
+    #[tokio::test]
+    async fn example_pdfs_are_available_only_in_isolated_demo_mode() {
+        let path = "/api/v1/demo/reports/current";
+        let live = app(AppState::new(production_config()));
+        assert_eq!(probe(&live, path).await.status(), StatusCode::NOT_FOUND);
+        let demo = app(AppState::new(ApiConfig::default()));
+        assert_eq!(
+            probe(&demo, "/api/v1/demo/reports/unknown").await.status(),
+            StatusCode::NOT_FOUND
+        );
+        let response = probe(&demo, path).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/pdf");
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            &bytes[..],
+            include_bytes!("../fixtures/demo-reports/assay-rev2-syn.pdf")
+        );
     }
 
     #[tokio::test]
