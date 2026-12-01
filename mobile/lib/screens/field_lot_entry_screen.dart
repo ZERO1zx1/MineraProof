@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:drift/drift.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:json_canonicalizer/json_canonicalizer.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -17,17 +16,18 @@ class FieldLotEntryScreen extends StatefulWidget {
     super.key,
     required this.database,
     required this.signer,
+    required this.deviceId,
   });
 
   final AppDatabase database;
   final DeviceSigner signer;
+  final String deviceId;
 
   @override
   State<FieldLotEntryScreen> createState() => _FieldLotEntryScreenState();
 }
 
 class _FieldLotEntryScreenState extends State<FieldLotEntryScreen> {
-  static const _storage = FlutterSecureStorage();
   final _form = GlobalKey<FormState>();
   final _lotCode = TextEditingController();
   final _mvLicense = TextEditingController();
@@ -76,10 +76,7 @@ class _FieldLotEntryScreenState extends State<FieldLotEntryScreen> {
       }
       final lotId = const Uuid().v7();
       final idempotencyKey = const Uuid().v7();
-      final deviceId = await _storage.read(key: 'mp_device_id');
-      if (deviceId == null) {
-        throw const FormatException('DEVICE_KEY_NOT_PROVISIONED');
-      }
+      final deviceId = widget.deviceId;
       final seal = _seal.text.trim().toUpperCase();
       final payload = <String, dynamic>{
         'lot_code': _lotCode.text.trim().toUpperCase(),

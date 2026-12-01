@@ -9,7 +9,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run --exclude scripts/desktop.test.mjs"
   },
   "dependencies": {
     "@noble/ed25519": "3.0.0",

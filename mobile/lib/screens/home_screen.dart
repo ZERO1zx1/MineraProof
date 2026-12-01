@@ -1,24 +1,27 @@
 import 'dart:convert';
 import 'dart:async';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../core/app_config.dart';
 import '../models/app_database.dart';
 import '../models/cose_qr_payload.dart';
+import '../models/passport_revision_state.dart';
 import '../services/api_service.dart';
 import '../services/device_signer.dart';
 import '../services/gps_tracker_service.dart';
 import '../services/gps_payload.dart';
 import '../services/nfc_service.dart';
+import '../services/origin_http_client.dart';
 import '../services/sync_service.dart';
+import 'custody_screen.dart';
 import 'field_lot_entry_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -38,8 +41,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final ApiService _api = ApiService(widget.config);
   final DeviceSigner _signer = DeviceSigner();
   final NfcService _nfc = NfcService();
-  final http.Client _http = http.Client();
+  late final _http = OriginHttpClient(widget.config.apiBaseUrl);
   AppDatabase? _database;
+  AppDatabase? _publicTrustDb;
+  String? _deviceId;
+
+  String _key(String name) => widget.config.storageKey(name);
+
+  Future<AppDatabase> _openScopedDatabase(String scope) async {
+    final origin = widget.config.apiBaseUrl.origin;
+    final digest = await Sha256().hash(utf8.encode('$origin|$scope'));
+    final name = digest.bytes
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return AppDatabase(name: 'mineraproof_v2_$name');
+  }
+
+  AppDatabase get _accountDatabase =>
+      _database ?? (throw StateError('LOGIN_REQUIRED'));
   GpsTrackerService? _gpsTracker;
   Timer? _gpsRetryTimer;
   Future<void>? _gpsFlush;
@@ -51,12 +70,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Map<String, dynamic>? _result;
   List<Map<String, dynamic>> _lots = const [];
   bool _busy = false;
+  bool _restoringSession = true;
+  bool _usingCachedLots = false;
+
+  bool get _hasSelectedLot => _lots.any((row) => row['id'] == _lotId.text);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_restoreSession());
+    unawaited(
+      _restoreSession()
+          .catchError((Object _) {
+            if (mounted) {
+              setState(() => _status = 'Нэвтрэлтийг сэргээж чадсангүй');
+            }
+          })
+          .whenComplete(() {
+            if (mounted) setState(() => _restoringSession = false);
+          }),
+    );
   }
 
   void _ensureGpsRetryTimer() {
@@ -71,36 +104,99 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _restoreSession() async {
-    final token = await _storage.read(key: 'mp_access_token');
-    final role = await _storage.read(key: 'mp_role');
-    final userId = await _storage.read(key: 'mp_user_id');
-    if (!mounted) return;
+    final token = await _storage.read(key: _key('access_token'));
+    final role = await _storage.read(key: _key('role'));
+    final userId = await _storage.read(key: _key('user_id'));
+    final deviceId = userId == null
+        ? null
+        : await _storage.read(key: _key('device_id:$userId'));
+    if (!mounted ||
+        token == null ||
+        role == null ||
+        userId == null ||
+        deviceId == null) {
+      return;
+    }
+    final database = await _openScopedDatabase('account:$userId');
+    if (!mounted) {
+      await database.close();
+      return;
+    }
+    _database = database;
+    _deviceId = deviceId;
     setState(() {
       _accessToken = token;
       _userId = userId;
       _role = role;
-      if (token != null) _status = 'SESSION RESTORED';
+      _status = 'SESSION RESTORED';
     });
-    if (token != null) {
-      _ensureGpsRetryTimer();
-      unawaited(_flushGps());
-      await _loadLots(token);
-    }
+    _ensureGpsRetryTimer();
+    unawaited(_flushGps());
+    await _loadLots(token);
   }
 
   Future<void> _loadLots(String token) async {
+    final userId = _userId;
+    if (userId == null) return;
+    final key = _key('assigned_lots:$userId');
+    List<Map<String, dynamic>> normalized(List<dynamic> source) => [
+      for (final lot in source)
+        if (lot is Map &&
+            lot['id'] is String &&
+            lot['lot_code'] is String &&
+            lot['status'] is String)
+          {
+            'id': lot['id'],
+            'lot_code': lot['lot_code'],
+            'status': lot['status'],
+          },
+    ];
+    List<Map<String, dynamic>> lots;
+    var cached = false;
     try {
-      final lots = await _api.getLots(token);
-      if (!mounted) return;
-      setState(() {
-        _lots = lots;
-        if (_lotId.text.isEmpty && lots.isNotEmpty) {
-          _lotId.text = lots.first['id'].toString();
-        }
-      });
+      lots = normalized(await _api.getLots(token));
+      await _storage.write(key: key, value: jsonEncode(lots));
+    } on ApiException catch (error) {
+      if (error.status == 401 || error.status == 403) {
+        await _storage.delete(key: key);
+        _showAssignedLots(const [], cached: false, userId: userId);
+        return;
+      }
+      lots = await _readCachedAssignment(key, normalized);
+      cached = true;
     } on Object {
-      // The authenticated field workflow remains available from the local queue.
+      lots = await _readCachedAssignment(key, normalized);
+      cached = true;
     }
+    _showAssignedLots(lots, cached: cached, userId: userId);
+  }
+
+  Future<List<Map<String, dynamic>>> _readCachedAssignment(
+    String key,
+    List<Map<String, dynamic>> Function(List<dynamic>) normalized,
+  ) async {
+    try {
+      final value = await _storage.read(key: key);
+      if (value != null) return normalized(jsonDecode(value) as List<dynamic>);
+    } on Object {
+      // Missing or damaged cached data must not authorize a lot.
+    }
+    return const [];
+  }
+
+  void _showAssignedLots(
+    List<Map<String, dynamic>> lots, {
+    required bool cached,
+    required String userId,
+  }) {
+    if (!mounted || _userId != userId) return;
+    setState(() {
+      _lots = lots;
+      _usingCachedLots = cached;
+      if (!_hasSelectedLot) {
+        _lotId.text = lots.isEmpty ? '' : lots.first['id'] as String;
+      }
+    });
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -130,8 +226,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final refresh = response['refresh_token'] as String;
     final role = response['role'] as String;
     final userId = response['user_id'] as String;
-    var deviceId = await _storage.read(key: 'mp_device_id');
-    deviceId ??= const Uuid().v7();
+    final deviceId =
+        await _storage.read(key: _key('device_id:$userId')) ??
+        const Uuid().v7();
     final publicKey = await _signer.publicKey();
     final possessionPayload = <String, dynamic>{
       'user_id': userId,
@@ -147,11 +244,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       publicKey: publicKey,
       possessionSignature: possessionSignature,
     );
-    await _storage.write(key: 'mp_access_token', value: token);
-    await _storage.write(key: 'mp_refresh_token', value: refresh);
-    await _storage.write(key: 'mp_role', value: role);
-    await _storage.write(key: 'mp_user_id', value: userId);
-    await _storage.write(key: 'mp_device_id', value: deviceId);
+    if (!mounted) return;
+    final database = await _openScopedDatabase('account:$userId');
+    if (!mounted) {
+      await database.close();
+      return;
+    }
+    await _storage.write(key: _key('access_token'), value: token);
+    await _storage.write(key: _key('refresh_token'), value: refresh);
+    await _storage.write(key: _key('role'), value: role);
+    await _storage.write(key: _key('user_id'), value: userId);
+    await _storage.write(key: _key('device_id:$userId'), value: deviceId);
+    if (!mounted) {
+      await database.close();
+      return;
+    }
+    _database = database;
+    _deviceId = deviceId;
+    _password.clear();
     setState(() {
       _accessToken = token;
       _userId = userId;
@@ -165,6 +275,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _loadLots(token);
   });
 
+  Future<void> _logout() => _run(() async {
+    _gpsRetryTimer?.cancel();
+    _gpsRetryTimer = null;
+    await _gpsTracker?.stop();
+    _gpsTracker = null;
+    await _gpsFlush;
+    // Prevent a prior account from being restored even if a storage
+    // operation is interrupted. The account-specific queue is retained.
+    await _storage.delete(key: _key('access_token'));
+    await _storage.delete(key: _key('refresh_token'));
+    await _storage.delete(key: _key('role'));
+    await _storage.delete(key: _key('user_id'));
+    await _database?.close();
+    _database = null;
+    _deviceId = null;
+    if (!mounted) return;
+    setState(() {
+      _accessToken = null;
+      _userId = null;
+      _role = null;
+      _lots = const [];
+      _usingCachedLots = false;
+      _lotId.clear();
+      _password.clear();
+      _gpsSyncLabel = '';
+      _result = null;
+      _status = 'Гарсан';
+    });
+  });
+
   Future<void> _lookup() => _run(() async {
     final passport = await _api.getPublicPassport(_lotCode.text.trim());
     setState(() {
@@ -176,12 +316,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _captureGps() => _run(() async {
     final userId = _userId;
     final lotId = _lotId.text.trim();
-    final deviceId = await _storage.read(key: 'mp_device_id');
+    final deviceId = _deviceId;
     if (userId == null || _accessToken == null) {
       throw const ApiException(401, 'LOGIN_REQUIRED');
     }
     if (deviceId == null ||
-        lotId.isEmpty ||
+        !_hasSelectedLot ||
         !['DRIVER', 'MINE_OPERATOR'].contains(_role)) {
       throw const FormatException('ASSIGNED_GPS_LOT_REQUIRED');
     }
@@ -211,7 +351,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     final checkpointId = const Uuid().v7();
-    final database = _database ??= AppDatabase();
+    final database = _accountDatabase;
     await database
         .into(database.gpsCheckpoints)
         .insert(
@@ -257,13 +397,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     try {
-      final deviceId = await _storage.read(key: 'mp_device_id');
+      final deviceId = _deviceId;
       if (!mounted || deviceId == null) return;
-      final sync = SyncService(
-        widget.config,
-        _database ??= AppDatabase(),
-        _http,
-      );
+      final sync = SyncService(widget.config, _accountDatabase, _http);
       if (!await sync.hasQueuedGps(userId, deviceId)) return;
       final activeToken = await _api.ensureAccessToken(token);
       if (!mounted || userId != _userId) return;
@@ -285,6 +421,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _scanQr() async {
+    var didReturn = false;
     final value = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -292,9 +429,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         height: MediaQuery.sizeOf(context).height * .8,
         child: MobileScanner(
           onDetect: (capture) {
-            if (capture.barcodes.isEmpty) return;
+            if (didReturn || capture.barcodes.isEmpty) return;
             final raw = capture.barcodes.first.rawValue;
-            if (raw != null && raw.isNotEmpty) Navigator.of(context).pop(raw);
+            if (raw == null || raw.isEmpty || !context.mounted) return;
+            didReturn = true;
+            Navigator.of(context).pop(raw);
           },
         ),
       ),
@@ -323,104 +462,127 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _lookup();
   }
 
-  Future<void> _verifySignedQr(
-    String encoded,
-    CoseQrPayload locator,
-  ) => _run(() async {
-    final database = _database ??= AppDatabase();
-    late Map<String, dynamic> trust;
-    try {
-      trust = await _api.getQrTrust(locator.lotCode, locator.effectiveRevision);
-      await database
-          .into(database.cachedPassports)
-          .insertOnConflictUpdate(
-            CachedPassportsCompanion.insert(
-              lotCode: trust['lot_code'].toString(),
-              mvLicense: trust['mv_license'].toString(),
-              effectiveRevision: trust['revision'] as int,
-              status: trust['lot_status'].toString(),
-              revisionSha256: trust['revision_sha256'].toString(),
-              signerPublicKey: trust['public_key_ed25519'].toString(),
-              keyRegisteredAtUtc: Value(
-                DateTime.tryParse(trust['key_registered_at']?.toString() ?? ''),
-              ),
-              keyRevokedAtUtc: Value(
-                DateTime.tryParse(trust['key_revoked_at']?.toString() ?? ''),
-              ),
-            ),
+  Future<void> _verifySignedQr(String encoded, CoseQrPayload locator) =>
+      _run(() async {
+        final database = _publicTrustDb ??= await _openScopedDatabase(
+          'public-trust',
+        );
+        final cacheKey = '${locator.lotCode}/${locator.effectiveRevision}';
+        late Map<String, dynamic> trust;
+        var onlineTrust = false;
+        try {
+          trust = await _api.getQrTrust(
+            locator.lotCode,
+            locator.effectiveRevision,
           );
-    } on Object {
-      final cached = await (database.select(
-        database.cachedPassports,
-      )..where((row) => row.lotCode.equals(locator.lotCode))).getSingleOrNull();
-      if (cached == null ||
-          cached.effectiveRevision != locator.effectiveRevision) {
-        throw const FormatException('QR_TRUST_RECORD_UNAVAILABLE');
-      }
-      trust = {
-        'lot_code': cached.lotCode,
-        'mv_license': cached.mvLicense,
-        'revision': cached.effectiveRevision,
-        'lot_status': cached.status,
-        'revision_sha256': cached.revisionSha256,
-        'public_key_ed25519': cached.signerPublicKey,
-        'key_registered_at': cached.keyRegisteredAtUtc?.toIso8601String(),
-        'key_revoked_at': cached.keyRevokedAtUtc?.toIso8601String(),
-        'trust_source': 'OFFLINE_CACHE',
-      };
-    }
-    final publicKey = base64Url.decode(
-      base64Url.normalize(trust['public_key_ed25519'].toString()),
-    );
-    final verified = await CoseQrCodec.decodeAndVerify(encoded, publicKey);
-    final payload = verified.payload;
-    final prefix = payload.sha256Prefix16
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join();
-    final revisionHash = trust['revision_sha256'].toString().toLowerCase();
-    if (payload.lotCode != trust['lot_code'] ||
-        payload.mvLicense != trust['mv_license'] ||
-        payload.effectiveRevision != trust['revision'] ||
-        revisionHash.length != 64 ||
-        !revisionHash.startsWith(prefix)) {
-      throw const FormatException('QR_AUTHORITATIVE_DATA_MISMATCH');
-    }
-    final issuedAt = DateTime.fromMillisecondsSinceEpoch(
-      payload.issuedAtEpoch * 1000,
-      isUtc: true,
-    );
-    final registeredAt = DateTime.tryParse(
-      trust['key_registered_at']?.toString() ?? '',
-    );
-    final revokedAt = DateTime.tryParse(
-      trust['key_revoked_at']?.toString() ?? '',
-    );
-    if (issuedAt.isAfter(
-          DateTime.now().toUtc().add(const Duration(minutes: 5)),
-        ) ||
-        (registeredAt != null &&
-            issuedAt.isBefore(
-              registeredAt.subtract(const Duration(minutes: 5)),
-            )) ||
-        (revokedAt != null && issuedAt.isAfter(revokedAt))) {
-      throw const FormatException('QR_KEY_VALIDITY_MISMATCH');
-    }
-    final status = trust['lot_status'].toString();
-    setState(() {
-      _lotCode.text = payload.lotCode;
-      _status = status == 'VOIDED'
-          ? 'SIGNED QR · VOIDED'
-          : 'COSE SIGNATURE VERIFIED · $status';
-      _result = {
-        'lot_code': payload.lotCode,
-        'mv_license': payload.mvLicense,
-        'revision': payload.effectiveRevision,
-        'algorithm': verified.algorithm,
-        'status': status,
-        'trust_source': trust['trust_source'] ?? 'SERVER',
-      };
-    });
-  });
+          onlineTrust = true;
+        } on Object {
+          final cached = await (database.select(
+            database.cachedPassports,
+          )..where((row) => row.lotCode.equals(cacheKey))).getSingleOrNull();
+          if (cached == null ||
+              cached.effectiveRevision != locator.effectiveRevision) {
+            throw const FormatException('QR_TRUST_RECORD_UNAVAILABLE');
+          }
+          trust = {
+            'lot_code': locator.lotCode,
+            'mv_license': cached.mvLicense,
+            'revision': cached.effectiveRevision,
+            'revision_state': cached.status,
+            'cached_at': cached.cachedAtUtc.toIso8601String(),
+            'revision_sha256': cached.revisionSha256,
+            'public_key_ed25519': cached.signerPublicKey,
+            'key_registered_at': cached.keyRegisteredAtUtc?.toIso8601String(),
+            'key_revoked_at': cached.keyRevokedAtUtc?.toIso8601String(),
+          };
+        }
+        final publicKey = base64Url.decode(
+          base64Url.normalize(trust['public_key_ed25519'].toString()),
+        );
+        final verified = await CoseQrCodec.decodeAndVerify(encoded, publicKey);
+        final payload = verified.payload;
+        final prefix = payload.sha256Prefix16
+            .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+            .join();
+        final revisionHash = trust['revision_sha256'].toString().toLowerCase();
+        if (payload.lotCode != trust['lot_code'] ||
+            payload.mvLicense != trust['mv_license'] ||
+            payload.effectiveRevision != trust['revision'] ||
+            revisionHash.length != 64 ||
+            !revisionHash.startsWith(prefix)) {
+          throw const FormatException('QR_AUTHORITATIVE_DATA_MISMATCH');
+        }
+        final issuedAt = DateTime.fromMillisecondsSinceEpoch(
+          payload.issuedAtEpoch * 1000,
+          isUtc: true,
+        );
+        final registeredAt = DateTime.tryParse(
+          trust['key_registered_at']?.toString() ?? '',
+        );
+        final revokedAt = DateTime.tryParse(
+          trust['key_revoked_at']?.toString() ?? '',
+        );
+        if (issuedAt.isAfter(
+              DateTime.now().toUtc().add(const Duration(minutes: 5)),
+            ) ||
+            (registeredAt != null &&
+                issuedAt.isBefore(
+                  registeredAt.subtract(const Duration(minutes: 5)),
+                )) ||
+            (revokedAt != null && issuedAt.isAfter(revokedAt))) {
+          throw const FormatException('QR_KEY_VALIDITY_MISMATCH');
+        }
+        Map<String, dynamic>? current;
+        if (onlineTrust) {
+          await database
+              .into(database.cachedPassports)
+              .insertOnConflictUpdate(
+                CachedPassportsCompanion.insert(
+                  lotCode: cacheKey,
+                  mvLicense: payload.mvLicense,
+                  effectiveRevision: payload.effectiveRevision,
+                  status: trust['revision_state']?.toString() ?? 'UNKNOWN',
+                  revisionSha256: revisionHash,
+                  signerPublicKey: trust['public_key_ed25519'] as String,
+                  cachedAtUtc: Value(DateTime.now().toUtc()),
+                  keyRegisteredAtUtc: Value(registeredAt),
+                  keyRevokedAtUtc: Value(revokedAt),
+                ),
+              );
+          try {
+            current = await _api.getPublicPassport(payload.lotCode);
+          } on Object {
+            // The QR signature and fetched revision remain checked. Do not
+            // infer current validity when the separate passport request fails.
+          }
+        }
+        if (!mounted) return;
+        final currentRevision = current?['effectiveRevision'];
+        final revisionState = trust['revision_state']?.toString() ?? 'UNKNOWN';
+        final currentStatus = current?['status'];
+        setState(() {
+          _lotCode.text = payload.lotCode;
+          _status = onlineTrust
+              ? 'QR гарын үсэг таарсан'
+              : 'Офлайн: одоогийн хүчинтэй эсэх тодорхойгүй';
+          _result = {
+            'lot_code': payload.lotCode,
+            'mv_license': payload.mvLicense,
+            'qr_revision': payload.effectiveRevision,
+            'qr_revision_state': scannedPassportRevisionState(
+              online: onlineTrust,
+              scannedRevision: payload.effectiveRevision,
+              scannedState: revisionState,
+              currentRevision: currentRevision is int ? currentRevision : null,
+              currentStatus: currentStatus is String ? currentStatus : null,
+            ),
+            'current_revision': ?currentRevision,
+            'current_status': ?currentStatus,
+            if (!onlineTrust) 'cached_at': trust['cached_at'],
+            'trust_source': onlineTrust ? 'SERVER' : 'OFFLINE_CACHE',
+          };
+        });
+      });
 
   Future<void> _approveDesktopLogin(Uri uri) => _run(() async {
     final token = _accessToken;
@@ -428,7 +590,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final handshake = uri.queryParameters['h'];
     final fingerprint = uri.queryParameters['fp'];
     final matchCode = uri.queryParameters['m'];
-    final deviceId = await _storage.read(key: 'mp_device_id');
+    final deviceId = _deviceId;
     if (token == null || deviceId == null) {
       throw const ApiException(401, 'LOGIN_REQUIRED');
     }
@@ -512,15 +674,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _syncPending() => _run(() async {
     var token = _accessToken;
-    final deviceId = await _storage.read(key: 'mp_device_id');
+    final deviceId = _deviceId;
     if (token == null || deviceId == null) {
       throw const ApiException(401, 'LOGIN_REQUIRED');
     }
     await _flushGps();
     token = await _api.ensureAccessToken(_accessToken ?? token);
-    await _storage.write(key: 'mp_access_token', value: token);
+    await _storage.write(key: _key('access_token'), value: token);
     if (mounted) setState(() => _accessToken = token);
-    final database = _database ??= AppDatabase();
+    final database = _accountDatabase;
     final state = await SyncService(
       widget.config,
       database,
@@ -548,14 +710,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     final userId = _userId;
-    if (_role != 'DRIVER' || userId == null || _lotId.text.trim().isEmpty) {
+    if (_role != 'DRIVER' || userId == null || !_hasSelectedLot) {
       throw const FormatException('ASSIGNED_DRIVER_LOT_REQUIRED');
     }
-    final deviceId = await _storage.read(key: 'mp_device_id');
+    final deviceId = _deviceId;
     if (deviceId == null) {
       throw const FormatException('DEVICE_KEY_NOT_PROVISIONED');
     }
-    final tracker = GpsTrackerService(_database ??= AppDatabase(), _signer);
+    final tracker = GpsTrackerService(_accountDatabase, _signer);
     await tracker.start(
       lotId: _lotId.text.trim(),
       deviceId: deviceId,
@@ -585,12 +747,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _lotId.dispose();
     final tracker = _gpsTracker;
     final database = _database;
+    final publicTrustDb = _publicTrustDb;
     final pending = _gpsFlush;
     unawaited(() async {
       await tracker?.stop();
       await pending;
       await database?.close();
+      await publicTrustDb?.close();
       _http.close();
+      _api.close();
     }());
     super.dispose();
   }
@@ -600,6 +765,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     appBar: AppBar(
       title: const Text('MineraProof'),
       actions: [
+        if (_accessToken != null)
+          IconButton(
+            tooltip: 'Бүртгэлээс гарах',
+            icon: const Icon(Icons.logout),
+            onPressed: _busy ? null : _logout,
+          ),
         Padding(
           padding: const EdgeInsets.all(12),
           child: Chip(label: Text(_status)),
@@ -613,9 +784,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (_gpsSyncLabel.isNotEmpty) Text(_gpsSyncLabel),
           Text(
             'Талбайн баталгааны төв',
-            style: Theme.of(
-              context,
-            ).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800),
+            style: Theme.of(context).textTheme.headlineMedium
+                ?.copyWith(fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 6),
           Text(
@@ -639,20 +809,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 12),
             FilledButton(
-              onPressed: _busy ? null : _login,
+              onPressed: _busy || _restoringSession ? null : _login,
               child: const Text('НЭВТРЭХ'),
             ),
             const SizedBox(height: 24),
           ],
-          if (_role == 'MINE_OPERATOR') ...[
+          if (_role == 'MINE_OPERATOR' && _deviceId != null) ...[
             FilledButton.icon(
               onPressed: _busy
                   ? null
                   : () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => FieldLotEntryScreen(
-                          database: _database ??= AppDatabase(),
+                          database: _accountDatabase,
                           signer: _signer,
+                          deviceId: _deviceId!,
                         ),
                       ),
                     ),
@@ -701,40 +872,73 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             label: const Text('NTAG 424 DNA УНШУУЛАХ'),
           ),
           const SizedBox(height: 24),
-          if (_accessToken != null && _lots.isNotEmpty)
-            DropdownButtonFormField<String>(
-              initialValue:
-                  _lots.any((lot) => lot['id'].toString() == _lotId.text)
-                  ? _lotId.text
-                  : null,
-              decoration: const InputDecoration(labelText: 'Оноогдсон багц'),
-              items: _lots
-                  .map(
-                    (lot) => DropdownMenuItem<String>(
-                      value: lot['id'].toString(),
-                      child: Text('${lot['lot_code']} · ${lot['status']}'),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (value) {
-                if (value != null) _lotId.text = value;
-              },
-            )
-          else
-            TextField(
-              controller: _lotId,
-              decoration: const InputDecoration(labelText: 'Assigned lot UUID'),
+          if (_accessToken != null &&
+              (_role == 'DRIVER' || _role == 'MINE_OPERATOR')) ...[
+            if (_usingCachedLots)
+              const Text('Офлайн: сүүлд серверээс авсан ачилтын жагсаалт'),
+            if (_lots.isNotEmpty)
+              DropdownButtonFormField<String>(
+                initialValue:
+                    _lots.any((lot) => lot['id'].toString() == _lotId.text)
+                    ? _lotId.text
+                    : null,
+                decoration: const InputDecoration(labelText: 'Оноогдсон багц'),
+                items: _lots
+                    .map(
+                      (lot) => DropdownMenuItem<String>(
+                        value: lot['id'].toString(),
+                        child: Text('${lot['lot_code']} · ${lot['status']}'),
+                      ),
+                    )
+                    .toList(),
+                onChanged: _busy || _gpsTracker?.isTracking == true
+                    ? null
+                    : (value) {
+                        if (value != null) setState(() => _lotId.text = value);
+                      },
+              )
+            else
+              const Text(
+                'Оноогдсон ачилт олдсонгүй. Сервертэй холбогдож шинэчилнэ үү.',
+              ),
+            OutlinedButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () => _run(() => _loadLots(_accessToken!)),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Ачилтын жагсаалт шинэчлэх'),
             ),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            onPressed: _busy ? null : _captureGps,
-            icon: const Icon(Icons.gps_fixed),
-            label: const Text('GPS SIGN & SYNC'),
-          ),
+            OutlinedButton.icon(
+              onPressed: _busy || !_hasSelectedLot
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CustodyScreen(
+                          api: _api,
+                          signer: _signer,
+                          token: _accessToken!,
+                          lotId: _lotId.text,
+                          userId: _userId!,
+                          role: _role!,
+                        ),
+                      ),
+                    ),
+              icon: const Icon(Icons.inventory_2_outlined),
+              label: const Text('Сорьц ба маршрут'),
+            ),
+            FilledButton.icon(
+              onPressed: _busy || !_hasSelectedLot ? null : _captureGps,
+              icon: const Icon(Icons.gps_fixed),
+              label: const Text('GPS ЦЭГ ХАДГАЛАХ'),
+            ),
+          ],
           if (_role == 'DRIVER') ...[
             const SizedBox(height: 10),
             FilledButton.tonalIcon(
-              onPressed: _busy ? null : _toggleLiveGps,
+              onPressed:
+                  _busy || (!_hasSelectedLot && _gpsTracker?.isTracking != true)
+                  ? null
+                  : _toggleLiveGps,
               icon: Icon(
                 _gpsTracker?.isTracking == true
                     ? Icons.stop_circle_outlined
@@ -790,7 +994,7 @@ class _ResultPanel extends StatelessWidget {
             Text(
               result.containsKey('code')
                   ? 'Үйлдэл амжилтгүй'
-                  : 'Баталгаажсан үр дүн',
+                  : 'Шалгалтын мэдээлэл',
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 10),
@@ -803,7 +1007,7 @@ class _ResultPanel extends StatelessWidget {
                     Expanded(child: Text(_label(entry.key))),
                     Expanded(
                       child: SelectableText(
-                        entry.value?.toString() ?? '—',
+                        _display(entry.value),
                         textAlign: TextAlign.end,
                       ),
                     ),
@@ -826,12 +1030,28 @@ class _ResultPanel extends StatelessWidget {
     );
   }
 
-  static String _label(String value) => value
-      .split('_')
-      .map(
-        (word) => word.isEmpty
-            ? word
-            : '${word[0].toUpperCase()}${word.substring(1)}',
-      )
-      .join(' ');
+  static String _display(Object? value) => switch (value) {
+    null => '—',
+    'OFFLINE_NOT_CURRENT' => 'Одоогийн төлөвийг офлайн шалгахгүй',
+    'SIGNATURE_ONLY' => 'Гарын үсэг таарсан, одоогийн төлөв батлагдаагүй',
+    'OFFLINE_CACHE' => 'Офлайн хадгалсан түлхүүр',
+    'ANCHORED_EFFECTIVE' => 'Бүртгэлд хүчинтэй',
+    'SUPERSEDED' => 'Солигдсон',
+    'REVOKED' || 'VOIDED' => 'Хүчингүй',
+    'DISPUTED' => 'Маргаантай',
+    'SERVER' => 'Сервер',
+    _ => value.toString(),
+  };
+
+  static String _label(String value) => switch (value) {
+    'lot_code' => 'Ачилтын дугаар',
+    'mv_license' => 'MV лиценз',
+    'qr_revision' => 'Уншуулсан QR-ийн хувилбар',
+    'qr_revision_state' => 'Уншуулсан QR-ийн төлөв',
+    'current_revision' => 'Одоогийн хувилбар',
+    'current_status' => 'Одоогийн төлөв',
+    'cached_at' => 'Хамгийн сүүлд тулгасан огноо',
+    'trust_source' => 'Шалгалтын эх үүсвэр',
+    _ => value.replaceAll('_', ' '),
+  };
 }

@@ -1,5 +1,17 @@
+import {
+  nativeApiFetch, normalizeApiOrigin, normalizeUuid, originAuth, remoteSocketTarget, sessionKey,
+} from "./api-client.mjs";
+import { errorCsv, inspectCsv, MAX_BATCH_ROWS, MAX_CSV_BYTES, MV_LICENSE, validateCsv } from "./weighbridge-csv.mjs";
+import { queuedRowsMatch, syncWeighbridge } from "./weighbridge-sync.mjs";
+
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const apiInput = document.querySelector("#api");
+const lotInput = document.querySelector("#weighbridge-lot");
+const lotOptions = document.querySelector("#weighbridge-known-lots");
+const lotStatus = document.querySelector("#weighbridge-lot-status");
+const identifyLot = document.querySelector("#weighbridge-check-lot");
+const storeDb = () => window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
 const challenge = document.querySelector("#challenge");
 const qrContainer = document.querySelector("#qr");
 const session = document.querySelector("#session");
@@ -23,6 +35,9 @@ const syncStatus = document.querySelector("#sync-state");
 const syncProgress = document.querySelector("#sync-progress");
 const syncButton = document.querySelector("#sync-outbox");
 let syncing = false;
+let remoteSocket;
+let vaultOperations = Promise.resolve();
+let lotLookup = 0;
 let csvText = "";
 let csvPresetKey = "";
 let csvErrorReport = "";
@@ -33,12 +48,16 @@ const csvEdits = new Map();
 const csvQueuedRows = new Set();
 let validatedRows = [];
 
-function apiBase() {
-  return document.querySelector("#api").value.trim().replace(/\/$/, "");
+function apiBase(authenticated = false) {
+  return normalizeApiOrigin(apiInput.value, { authenticated });
 }
 
-function nativeFetch(url, init) {
-  return window.__TAURI__.http.fetch(url, init);
+function isCurrentOrigin(origin) {
+  try { return apiBase() === origin; } catch { return false; }
+}
+
+function fetchApi(origin, path, init) {
+  return nativeApiFetch((url, options) => window.__TAURI__.http.fetch(url, options), origin, path, init);
 }
 
 function b64url(bytes) {
@@ -69,68 +88,57 @@ async function vaultClient() {
   return { stronghold, client };
 }
 
-async function storeSession(body) {
-  const { stronghold, client } = await vaultClient();
-  const store = client.getStore();
-  await store.insert("access_token", Array.from(encoder.encode(body.access_token)));
-  await store.insert("refresh_token", Array.from(encoder.encode(body.refresh_token)));
-  await stronghold.save();
-  const db = window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
-  await db.execute(
-    "insert into session_metadata(singleton,role,updated_at_utc) values(1,$1,$2) on conflict(singleton) do update set role=excluded.role,updated_at_utc=excluded.updated_at_utc",
-    [body.role, new Date().toISOString()],
-  );
+function withVault(operation) {
+  const result = vaultOperations.then(operation);
+  vaultOperations = result.catch(() => {});
+  return result;
 }
 
-async function accessToken() {
-  const { client } = await vaultClient();
-  const value = await client.getStore().get("access_token");
-  if (!value) throw new Error("Stronghold session байхгүй.");
-  return decoder.decode(value);
-}
-
-async function refreshSession() {
-  const { client } = await vaultClient();
-  const value = await client.getStore().get("refresh_token");
-  if (!value) throw new Error("Stronghold refresh session байхгүй.");
-  const response = await nativeFetch(`${apiBase()}/api/v1/auth/refresh`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ refresh_token: decoder.decode(value) }),
+async function readSession(origin) {
+  return withVault(async () => {
+    const { client } = await vaultClient();
+    const bytes = await client.getStore().get(sessionKey(origin));
+    if (!bytes) return null;
+    return JSON.parse(decoder.decode(bytes));
   });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.code || "SESSION_REFRESH_FAILED");
-  await storeSession(body);
-  return body.access_token;
 }
 
-async function authorizedFetch(path, init = {}) {
-  let token = await accessToken();
-  const send = () => nativeFetch(`${apiBase()}${path}`, {
-    ...init,
-    headers: { ...(init.headers || {}), "authorization": `Bearer ${token}` },
+async function writeSession(origin, record, expectedRefresh) {
+  return withVault(async () => {
+    const { stronghold, client } = await vaultClient();
+    const store = client.getStore();
+    const key = sessionKey(origin);
+    if (expectedRefresh !== undefined) {
+      const bytes = await store.get(key);
+      if (!bytes || JSON.parse(decoder.decode(bytes)).refresh_token !== expectedRefresh) return false;
+    }
+    await store.insert(key, Array.from(encoder.encode(JSON.stringify(record))));
+    // v1 values have no trusted origin or migration source: never read or reuse.
+    await store.remove("access_token").catch(() => {});
+    await store.remove("refresh_token").catch(() => {});
+    await stronghold.save();
+    return true;
   });
-  let response = await send();
-  if (response.status === 401) {
-    token = await refreshSession();
-    response = await send();
-  }
-  return response;
 }
+
+const { authorizedFetch, saveAuthenticated, sessionIdentity } = originAuth({ fetchApi, readSession, writeSession });
 
 document.querySelector("#remote").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
   challenge.textContent = "Ephemeral key үүсгэж байна…";
   try {
-    const base = apiBase();
+    const base = apiBase(true);
     const keys = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
     const publicKey = b64url(await crypto.subtle.exportKey("raw", keys.publicKey));
-    const socket = new WebSocket(base.replace(/^http/, "ws") + "/api/v1/auth/remote-ws");
+    if (!isCurrentOrigin(base)) throw new Error("API хаяг өөрчлөгдсөн. Нэвтрэлтийг дахин эхлүүлнэ үү.");
+    const socket = new WebSocket(remoteSocketTarget(base));
+    remoteSocket = socket;
     let countdown;
     let exchanging = false;
     socket.addEventListener("message", async ({ data }) => {
       try {
+        if (!isCurrentOrigin(base)) return socket.close();
         const frame = JSON.parse(data);
         if (frame.type === "hello") {
           socket.send(JSON.stringify({
@@ -156,16 +164,19 @@ document.querySelector("#remote").addEventListener("click", async (event) => {
           clearInterval(countdown);
           qrContainer.replaceChildren();
           challenge.textContent = "Нэвтрэх эрх баталгаажуулж байна…";
-          const response = await nativeFetch(`${base}/api/v1/auth/remote-login`, {
+          const response = await fetchApi(base, "/api/v1/auth/remote-login", {
             method: "POST", headers: { "content-type": "application/json" },
             body: JSON.stringify({ ticket: frame.ticket, fingerprint: frame.fingerprint }),
           });
           const body = await response.json();
           if (!response.ok) throw new Error(body.code || "REMOTE_LOGIN_FAILED");
-          await storeSession(body);
-          session.textContent = `Remote session approved (${body.role}) · Stronghold-д хадгалав.`;
-          session.className = "mono ok";
-          challenge.textContent = "Нэвтрэлт баталгаажлаа.";
+          await saveAuthenticated(base, body);
+          if (isCurrentOrigin(base)) {
+            void refreshLotOptions();
+            session.textContent = `Нэвтэрсэн (${body.role}) · ${base}`;
+            session.className = "mono ok";
+            challenge.textContent = "Нэвтрэлт баталгаажлаа.";
+          }
           button.disabled = false;
           socket.close();
         }
@@ -177,6 +188,8 @@ document.querySelector("#remote").addEventListener("click", async (event) => {
     });
     socket.addEventListener("close", () => {
       clearInterval(countdown);
+      if (remoteSocket !== socket) return;
+      remoteSocket = undefined;
       qrContainer.replaceChildren();
       if (!exchanging && button.disabled) {
         button.disabled = false;
@@ -191,7 +204,8 @@ document.querySelector("#remote").addEventListener("click", async (event) => {
 
 document.querySelector("#login").addEventListener("click", async () => {
   try {
-    const response = await nativeFetch(`${apiBase()}/api/v1/auth/login`, {
+    const base = apiBase(true);
+    const response = await fetchApi(base, "/api/v1/auth/login", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({
         identifier: document.querySelector("#identifier").value,
@@ -200,10 +214,13 @@ document.querySelector("#login").addEventListener("click", async () => {
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.code || "LOGIN_FAILED");
-    await storeSession(body);
+    await saveAuthenticated(base, body);
     document.querySelector("#password").value = "";
-    session.textContent = `Authenticated (${body.role}) · Stronghold-д хадгалав.`;
-    session.className = "mono ok";
+    if (isCurrentOrigin(base)) {
+      void refreshLotOptions();
+      session.textContent = `Нэвтэрсэн (${body.role}) · ${base}`;
+      session.className = "mono ok";
+    }
   } catch (error) {
     session.textContent = String(error);
     session.className = "mono";
@@ -229,7 +246,7 @@ function renderCsvReview() {
   const rows = csvReviewRows.filter(({ row_index, values, errors }) => {
     if (csvErrorsOnly.checked && !errors.length) return false;
     const current = { ...values, ...csvEdits.get(row_index) };
-    return [String(row_index), current.ticket_no, current.truck_plate, current.mv_license]
+    return [String(row_index), current?.ticket_no, current?.truck_plate, current?.mv_license]
       .some((value) => value?.toLowerCase().includes(search));
   });
   const pageSize = 10;
@@ -337,16 +354,106 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-async function requestCsvValidation(options) {
-  const response = await authorizedFetch("/api/v1/tools/weighbridge/validate", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ csv_text: csvText, ...options }),
-  });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.detail?.detail?.code || body.code || "CSV_VALIDATION_FAILED");
-  return body;
+async function refreshLotOptions() {
+  const version = ++lotLookup;
+  lotOptions.replaceChildren();
+  try {
+    const base = apiBase(true);
+    if (!validVaultPassphrase()) return;
+    const { user_id } = await sessionIdentity(base);
+    const lots = await storeDb().select(
+      "select lot_id,lot_code,mv_license from weighbridge_lot_cache where api_origin=$1 and owner_user_id=$2 order by verified_at_utc desc limit 100",
+      [base, user_id],
+    );
+    if (version !== lotLookup || !isCurrentOrigin(base)) return;
+    for (const lot of lots) lotOptions.append(new Option(`${lot.lot_code} · ${lot.mv_license}`, lot.lot_id));
+  } catch { /* No saved lots are available for this origin. */ }
 }
+
+function validVaultPassphrase() {
+  return document.querySelector("#vault-password").value.length >= 12;
+}
+
+async function cachedLot(origin, id, owner) {
+  const [saved] = await storeDb().select(
+    "select lot_id,lot_code,mv_license from weighbridge_lot_cache where api_origin=$1 and lot_id=$2 and owner_user_id=$3",
+    [origin, id, owner],
+  );
+  if (!saved) throw new Error("Энэ багцыг энэ сервер дээр онлайнаар нэг удаа баталгаажуулж хадгална уу.");
+  return saved;
+}
+
+document.querySelector("#weighbridge-list-lots").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  const version = ++lotLookup;
+  try {
+    const origin = apiBase(true);
+    const { user_id, role } = await sessionIdentity(origin);
+    if (role !== "MINE_OPERATOR") throw new Error("Уурхайн эрхтэй хэрэглэгчээр нэвтэрнэ үү.");
+    const response = await authorizedFetch(origin, "/api/v1/lots", {}, user_id);
+    if (!response.ok) throw new Error("Багцын жагсаалт ачаалсангүй.");
+    const data = await response.json();
+    if (!Array.isArray(data?.items)) throw new Error("Багцын жагсаалтын хариу буруу байна.");
+    if (version !== lotLookup || !isCurrentOrigin(origin)) return;
+    const options = [];
+    for (const item of data.items.slice(0, 500)) {
+      if (typeof item?.lot_code !== "string" || !MV_LICENSE.test(item.mv_license)) continue;
+      try { options.push(new Option(`${item.lot_code} · ${item.mv_license}`, normalizeUuid(item.id))); } catch { /* ignore malformed metadata */ }
+    }
+    lotOptions.replaceChildren(...options);
+    lotStatus.textContent = options.length ? "Дугаар, код эсвэл лицензээр жагсаалтаас сонгоод баталгаажуулна уу."
+      : "Энэ хэрэглэгчид сонгох багц олдсонгүй.";
+  } catch (error) {
+    if (version === lotLookup) lotStatus.textContent = String(error);
+  } finally { button.disabled = false; }
+});
+
+identifyLot.addEventListener("click", async () => {
+  identifyLot.disabled = true;
+  lotStatus.textContent = "Багцыг шалгаж байна…";
+  try {
+    const base = apiBase(true);
+    const lotId = normalizeUuid(lotInput.value);
+    if (!navigator.onLine) throw new Error("Оффлайн үед өмнө хадгалсан багцыг сонгоно уу.");
+    const { user_id } = await sessionIdentity(base);
+    const response = await authorizedFetch(base, `/api/v1/lots/${lotId}`, {}, user_id);
+    if (!response.ok) throw new Error("Багц олдсонгүй эсвэл харах эрхгүй байна.");
+    const lot = await response.json();
+    if (lot.id !== lotId || typeof lot.lot_code !== "string" || !lot.lot_code || !MV_LICENSE.test(lot.mv_license)) {
+      throw new Error("Сервер баталгаатай багцын ID, код, лиценз буцаасангүй.");
+    }
+    await storeDb().execute(
+      `insert into weighbridge_lot_cache(api_origin,lot_id,owner_user_id,lot_code,mv_license,verified_at_utc)
+       values ($1,$2,$3,$4,$5,$6) on conflict(api_origin,lot_id,owner_user_id) do update set
+         lot_code=excluded.lot_code,mv_license=excluded.mv_license,verified_at_utc=excluded.verified_at_utc`,
+      [base, lotId, user_id, lot.lot_code, lot.mv_license, new Date().toISOString()],
+    );
+    if (isCurrentOrigin(base) && lotInput.value.trim().toLowerCase() === lotId) {
+      lotStatus.textContent = `Оффлайнд хадгаллаа: ${lot.lot_code} · ${lot.mv_license}`;
+    }
+    void refreshLotOptions();
+  } catch (error) {
+    lotStatus.textContent = String(error);
+  } finally {
+    identifyLot.disabled = false;
+  }
+});
+lotInput.addEventListener("input", async () => {
+  lotStatus.textContent = "Өмнө хадгалсан багцыг сонгох, эсвэл онлайнаар баталгаажуулах.";
+  try {
+    const origin = apiBase(true);
+    const id = normalizeUuid(lotInput.value);
+    if (!validVaultPassphrase()) return;
+    const { user_id } = await sessionIdentity(origin);
+    const saved = await cachedLot(origin, id, user_id);
+    if (isCurrentOrigin(origin) && lotInput.value.trim().toLowerCase() === id) {
+      lotStatus.textContent = `Хадгалсан багц: ${saved.lot_code} · ${saved.mv_license}`;
+    }
+  } catch { /* Leaving the form available lets CSV validation work offline. */ }
+});
+document.querySelector("#vault-password").addEventListener("change", () => void refreshLotOptions());
+void refreshLotOptions();
 
 function downloadCsv(filename, content) {
   const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
@@ -361,8 +468,7 @@ document.querySelector("#csv-template").addEventListener("click", () => {
   downloadCsv("mineraproof-weighbridge-template.csv", csvTemplate);
 });
 csvDownload.addEventListener("click", () => {
-  const bytes = Uint8Array.from(atob(csvErrorReport), (character) => character.charCodeAt(0));
-  downloadCsv("mineraproof-weighbridge-errors.csv", bytes);
+  downloadCsv("mineraproof-weighbridge-errors.csv", csvErrorReport);
 });
 
 csvInput.addEventListener("change", async () => {
@@ -380,9 +486,10 @@ csvInput.addEventListener("change", async () => {
   }
   csvInput.disabled = true;
   try {
-    if (file.size > 5 * 1024 * 1024) throw new Error("CSV файл 5 MB-аас их байна.");
-    csvText = await file.text();
-    const { columns, required_columns: required } = await requestCsvValidation({ inspect_headers: true });
+    if (file.size > MAX_CSV_BYTES) throw new Error("CSV файл 5 MiB-аас их байна.");
+    try { csvText = decoder.decode(await file.arrayBuffer()); }
+    catch { throw new Error("CSV-г UTF-8 кодчиллоор хадгалаад дахин сонгоно уу."); }
+    const { columns, required_columns: required } = inspectCsv(csvText);
     csvPresetKey = `mp.weighbridge.columns:${JSON.stringify([...columns].sort())}`;
     let preset = {};
     try { preset = JSON.parse(localStorage.getItem(csvPresetKey)) || {}; } catch {}
@@ -430,11 +537,7 @@ csvValidate.addEventListener("click", async () => {
     if (sources.some((source) => !source) || new Set(sources).size !== sources.length) {
       throw new Error("Талбар бүрд давхцахгүй багана сонгоно уу.");
     }
-    const body = await requestCsvValidation({
-      column_map: mapping,
-      include_review_rows: true,
-      row_edits: Object.fromEntries(csvEdits),
-    });
+    const body = validateCsv(csvText, mapping, csvEdits);
     try { localStorage.setItem(csvPresetKey, JSON.stringify(mapping)); } catch {}
     const errors = new Map();
     for (const error of body.error_rows) {
@@ -449,12 +552,12 @@ csvValidate.addEventListener("click", async () => {
     validatedRows = csvReviewRows.filter(({ row_index, errors }) => !errors.length && !csvQueuedRows.has(row_index));
     csvEditsPending = false;
     const errorCount = errors.size;
-    const batchTooLarge = validatedRows.length > 5000;
+    const batchTooLarge = validatedRows.length > MAX_BATCH_ROWS;
     csvQueue.disabled = validatedRows.length === 0 || batchTooLarge;
-    csvStatus.textContent = `${validatedRows.length} зөв мөр · ${errorCount} алдаатай мөр.`;
+    csvStatus.textContent = `Төхөөрөмж дээр шалгав: ${validatedRows.length} зөв мөр · ${errorCount} алдаатай мөр.`;
     if (batchTooLarge) csvStatus.textContent += " CSV-г 5000 хүртэл зөв мөртэй хэсгүүдэд хуваана уу.";
     csvStatus.className = errorCount || batchTooLarge ? "mono" : "mono ok";
-    csvErrorReport = body.error_csv_b64;
+    csvErrorReport = errorCsv(body.error_rows);
     csvDownload.hidden = errorCount === 0;
     if (csvReview.hidden || errorCount === 0) csvErrorsOnly.checked = errorCount > 0;
     csvReview.hidden = false;
@@ -477,12 +580,21 @@ csvQueue.addEventListener("click", async () => {
   csvColumns.disabled = true;
   csvReview.disabled = true;
   try {
-    const db = window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
-    await db.execute(
-      "insert into weighbridge_outbox(id,payload_json,state,created_at_utc) values($1,$2,'QUEUED_LOCAL',$3)",
-      [crypto.randomUUID(), JSON.stringify({ rows: validatedRows.map(({ values }) => values) }), new Date().toISOString()],
+    const origin = apiBase(true);
+    const id = normalizeUuid(lotInput.value);
+    const rows = validatedRows.map(({ values }) => values);
+    const { user_id, role } = await sessionIdentity(origin);
+    if (role !== "MINE_OPERATOR") throw new Error("Зөвхөн уурхайн эрхтэй хэрэглэгч жинлэлт хадгална.");
+    const lot = await cachedLot(origin, id, user_id);
+    if (!queuedRowsMatch(rows, lot.mv_license)) {
+      throw new Error(`Бүх мөр сонгосон багцын ${lot.mv_license} лицензтэй таарах ёстой. Өөр лицензийн мөрүүдийг тусдаа файл болгоно уу.`);
+    }
+    await storeDb().execute(
+      `insert into weighbridge_outbox(id,payload_json,state,created_at_utc,api_origin,lot_id,mv_license,owner_user_id)
+       values($1,$2,'QUEUED_LOCAL',$3,$4,$5,$6,$7)`,
+      [crypto.randomUUID(), JSON.stringify({ rows }), new Date().toISOString(), origin, id, lot.mv_license, user_id],
     );
-    csvStatus.textContent = `${validatedRows.length} мөр сервер рүү илгээх дараалалд хадгалагдлаа.`;
+    csvStatus.textContent = `${rows.length} мөр ${lot.lot_code} багцад хадгалагдлаа. Серверт хараахан илгээгээгүй.`;
     csvStatus.className = "mono ok";
     for (const { row_index } of validatedRows) csvQueuedRows.add(row_index);
     validatedRows = [];
@@ -521,64 +633,99 @@ async function probeSyncConnection() {
     return;
   }
   setSyncState("reconnecting");
-  const base = apiBase();
+  let base;
   try {
-    const response = await nativeFetch(`${base}/healthz`, { signal: AbortSignal.timeout(4000) });
-    if (!syncing && base === apiBase()) setSyncState(response.ok && navigator.onLine ? "online" : "offline-local");
+    base = apiBase();
+    const response = await fetchApi(base, "/healthz", { signal: AbortSignal.timeout(4000) });
+    if (!syncing && isCurrentOrigin(base)) setSyncState(response.ok && navigator.onLine ? "online" : "offline-local");
   } catch {
-    if (!syncing && base === apiBase()) setSyncState("offline-local");
+    if (!syncing && (!base || isCurrentOrigin(base))) setSyncState("offline-local");
   }
 }
 
 window.addEventListener("online", probeSyncConnection);
 window.addEventListener("offline", () => setSyncState("offline-local"));
-document.querySelector("#api").addEventListener("change", probeSyncConnection);
+apiInput.addEventListener("input", () => {
+  remoteSocket?.close();
+  document.querySelector("#password").value = "";
+  lotLookup++;
+  lotOptions.replaceChildren();
+  session.textContent = "Нэвтрэлт тус бүр зөвхөн өөрийн API хаягт ашиглагдана.";
+  session.className = "mono";
+  lotStatus.textContent = "Энэ серверийн хадгалсан багцыг сонгоно уу.";
+});
+apiInput.addEventListener("change", () => {
+  void refreshLotOptions();
+  void probeSyncConnection();
+});
 document.querySelector("#sync-connection").addEventListener("click", probeSyncConnection);
 void probeSyncConnection();
 
+const outboxStatus = document.querySelector("#outbox-status");
 syncButton.addEventListener("click", async () => {
   if (syncing) return;
   syncing = true;
+  apiInput.disabled = true;
   let state = "error-needs-action";
   setSyncState("reconnecting");
   try {
-    const db = window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
-    const rows = await db.select("select id,payload_json from weighbridge_outbox where state in ('QUEUED_LOCAL','ERROR_NEEDS_ACTION') order by created_at_utc");
-    let synced = 0;
-    let completed = 0;
-    if (rows.length) setSyncState("resyncing", completed, rows.length);
-    for (const row of rows) {
-      const payload = JSON.parse(row.payload_json);
-      const response = await authorizedFetch("/api/v1/tools/weighbridge/import", {
+    const origin = apiBase(true);
+    const { user_id, role } = await sessionIdentity(origin);
+    if (role !== "MINE_OPERATOR") throw new Error("Зөвхөн уурхайн эрхтэй хэрэглэгч жинлэлт синк хийнэ.");
+    const db = storeDb();
+    const rows = await db.select(
+      `select id,payload_json,api_origin,lot_id,mv_license,owner_user_id from weighbridge_outbox
+       where state='QUEUED_LOCAL' and api_origin=$1 and owner_user_id=$2 order by created_at_utc,id`,
+      [origin, user_id],
+    );
+    if (rows.length) setSyncState("resyncing", 0, rows.length);
+    const result = await syncWeighbridge(rows, {
+      origin, owner: user_id,
+      send: (payload) => authorizedFetch(origin, "/api/v1/tools/weighbridge/import", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ batch_id: row.id, rows: payload.rows }),
-      });
-      const body = await response.json();
-      if (!response.ok) {
-        await db.execute("update weighbridge_outbox set state='ERROR_NEEDS_ACTION' where id=$1", [row.id]);
-        throw new Error(body.code || "WEIGHBRIDGE_IMPORT_FAILED");
-      }
-      await db.execute("update weighbridge_outbox set state='SYNCED_SERVER' where id=$1", [row.id]);
-      synced += Number(body.imported || 0);
-      setSyncState("resyncing", ++completed, rows.length);
-    }
-    document.querySelector("#outbox-status").textContent = `${rows.length} batch синк хийж, ${synced} жинлэлтийг серверт хадгаллаа.`;
-    document.querySelector("#outbox-status").className = "mono ok";
-    state = "online";
+        body: JSON.stringify(payload),
+      }, user_id),
+      settle: (id, state, lastError) => db.execute(
+        "update weighbridge_outbox set state=$2,last_error=$3 where id=$1 and state='QUEUED_LOCAL' and api_origin=$4 and owner_user_id=$5",
+        [id, state, lastError, origin, user_id],
+      ),
+      progress: (done, total) => setSyncState("resyncing", done, total),
+    });
+    outboxStatus.textContent = `${result.completed - result.invalid} багц синк хийлээ · ${result.synced} шинэ мөр · ${result.duplicates} өмнө хадгалсан.`
+      + (result.invalid ? ` ${result.invalid} багцыг тусад нь шалгана уу.` : "");
+    outboxStatus.className = result.invalid ? "mono" : "mono ok";
+    state = result.invalid ? "error-needs-action" : "online";
   } catch (error) {
-    document.querySelector("#outbox-status").textContent = String(error);
-    document.querySelector("#outbox-status").className = "mono";
+    outboxStatus.textContent = String(error) + " · Үлдсэн багцуудыг дараа синк хийж болно.";
+    outboxStatus.className = "mono";
   } finally {
     syncing = false;
+    apiInput.disabled = false;
     setSyncState(navigator.onLine ? state : "offline-local");
   }
 });
 
 document.querySelector("#outbox").addEventListener("click", async () => {
-  const db = window.__TAURI__.sql.get("sqlite:mineraproof-desktop.db");
-  const rows = await db.select("select id,state,created_at_utc from weighbridge_outbox order by created_at_utc");
-  document.querySelector("#outbox-status").textContent = rows.length
-    ? rows.map((row) => `${row.created_at_utc} · ${row.state} · ${row.id}`).join("\n")
-    : "Queue хоосон.";
+  try {
+    let origin = null, owner = null;
+    try {
+      origin = apiBase(true);
+      if (validVaultPassphrase()) owner = (await sessionIdentity(origin)).user_id;
+    } catch { /* Old unbound entries can still be listed without a session. */ }
+    const rows = await storeDb().select(
+      `select id,state,created_at_utc,api_origin,lot_id,last_error from weighbridge_outbox
+       where api_origin is null or (api_origin=$1 and owner_user_id=$2)
+       order by created_at_utc desc limit 100`,
+      [origin, owner],
+    );
+    outboxStatus.textContent = rows.length
+      ? rows.map((row) => `${row.created_at_utc} · ${row.state} · ${row.lot_id ?? "Тодорхой багцгүй"} · ${row.api_origin ?? "Сервер баталгаажаагүй"}`
+        + (row.last_error === "LOT_BINDING_REQUIRED" ? " · Хуучин багц. Эх CSV-г зөв багцаар дахин оруулна уу."
+          : row.last_error ? ` · ${row.last_error}` : "")).join("\n")
+      : "Дараалал хоосон.";
+    outboxStatus.className = "mono";
+  } catch (error) {
+    outboxStatus.textContent = String(error);
+  }
 });

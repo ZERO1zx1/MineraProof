@@ -20,3 +20,34 @@ The Tauri app builds its static operator UI from `frontend/desktop/` into `deskt
 - **4-Stage CSV Pipeline:** `File` (drag-drop + downloadable template) → `Map` (saved site presets) → `Validate` (row/cell red error highlighting, e.g., `Gross < Tare`) → `Submit` ("Show error rows only" filter, inline edit, partial import + downloadable error CSV, idempotency key).
 - **Keyboard-First:** `Ctrl+S` Save, `Ctrl+N` New Weighment, `Ctrl+F` Search, `?` Shortcut overlay, ≥3:1 focus rings.
 - **5-State Sync Bar:** `online` · `reconnecting` · `offline-local` · `resyncing (14/42)` · `error-needs-action` (clickable conflict drawer).
+
+
+## 4. Production boundaries for sign-in and the offline outbox
+
+- Enter an HTTPS origin only (no URL path, credentials, query or fragment).
+  Development sign-in permits only `http://127.0.0.1:8080` or
+  `http://localhost:8080`; those are different origins. The local port 18080
+  demo is public-read-only. Password, remote ticket, refresh and authorized
+  API requests pin the canonical origin before asynchronous work and disable
+  native redirects. Stronghold stores one structured token record per origin;
+  old unbound token records are never reused. A fresh sign-in is required
+  after this upgrade.
+- For CSV, sign in as the mine operator, choose the **exact lot** from
+  “Миний багцын жагсаалтыг ачаалах” (or enter its UUID), then verify and save
+  it online once. The ID, code and license are cached under that origin and
+  authenticated account. Offline, unlock the vault and select the saved exact
+  lot. Header inspection, column mapping, row corrections, weights, date and
+  license checks all run locally; upstream validation at sync is still
+  authoritative. Use UTF-8, a full ISO-style time with an explicit UTC offset
+  and a single matching MV license per queued file. The size limit is 5 MiB;
+  at most 5,000 valid rows may enter one batch.
+- SQLite migration 2 preserves old payload bytes, but quarantines unsent
+  entries without an origin, actor or exact lot. Do not infer a lot from the
+  license: with the original CSV, import again using the verified selection.
+  Each new batch pins its exact lot UUID, authenticated operator and origin.
+  A malformed batch or a permanent rejection is marked separately and does
+  not block later rows. Re-login or transient network failures leave waiting
+  batches unchanged; sync uses the same UUID and only accepts a matching
+  receipt.
+- Desktop regression tests (Node.js 22.13+): from the repository root run
+  `node --test frontend/scripts/desktop.test.mjs` and `npm run build:desktop`.

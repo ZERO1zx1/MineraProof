@@ -89,10 +89,10 @@ class OfflineMessages extends Table {
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  AppDatabase()
+  AppDatabase({String name = 'mineraproof_local'})
     : super(
         driftDatabase(
-          name: 'mineraproof_local',
+          name: name,
           native: const DriftNativeOptions(shareAcrossIsolates: true),
         ),
       );

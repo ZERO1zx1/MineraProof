@@ -1,9 +1,11 @@
 "use client";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { checkSignedQr, type PublicQrTrust } from "@/lib/qr-passport";
+import { checkSignedQr, type PublicQrTrust, type VerifiedQr } from "@/lib/qr-passport";
 import { passportCode } from "@/lib/passport-code";
+import type { PublicPassportDto } from "@/types/passport";
+import { PublicFreshness } from "@/components/public-freshness";
+import { passportStateLabel } from "@/lib/passport-state";
 
 export function LookupWidget() {
   const [value, setValue] = useState("");
@@ -11,7 +13,7 @@ export function LookupWidget() {
   const [phase, setPhase] = useState<"idle" | "opening" | "scanning" | "verifying">("idle");
   const video = useRef<HTMLVideoElement>(null);
   const attempt = useRef<{ cancel: () => void } | null>(null);
-  const router = useRouter();
+  const [scan, setScan] = useState<{ signed: VerifiedQr; current: Pick<PublicPassportDto, "effectiveRevision" | "status"> | null } | null>(null);
   const startButton = useRef<HTMLButtonElement>(null);
 
   function submit(event: FormEvent) {
@@ -24,7 +26,9 @@ export function LookupWidget() {
     attempt.current?.cancel();
     setPhase("idle");
     setError("");
-    router.push(`/passport/${encodeURIComponent(normalized)}`);
+    // Use a document navigation so the service worker can show the offline page.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    window.location.assign(`/passport/${encodeURIComponent(normalized)}`);
   }
 
   useEffect(() => () => attempt.current?.cancel(), []);
@@ -60,6 +64,7 @@ export function LookupWidget() {
     };
     attempt.current = current;
     setError("");
+    setScan(null);
     setPhase("opening");
     try {
       camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
@@ -77,12 +82,13 @@ export function LookupWidget() {
         if (codes[0]) {
           stopCamera();
           setPhase("verifying");
-          let code: string;
+          let signed: VerifiedQr;
+          const requestSignal = AbortSignal.any([trust.signal, AbortSignal.timeout(12_000)]);
           try {
-            code = await checkSignedQr(codes[0].rawValue, async (lot, revision) => {
+            signed = await checkSignedQr(codes[0].rawValue, async (lot, revision) => {
               const response = await fetch(`/api/public/qr-trust/${encodeURIComponent(lot)}/${revision}`, {
                 cache: "no-store",
-                signal: AbortSignal.any([trust.signal, AbortSignal.timeout(12_000)]),
+                signal: requestSignal,
               });
               if (!response.ok) throw new Error("QR_REGISTRY");
               return response.json() as Promise<PublicQrTrust>;
@@ -96,8 +102,17 @@ export function LookupWidget() {
             return;
           }
           if (cancelled) return;
-          setValue(code);
-          router.push(`/passport/${encodeURIComponent(code)}`);
+          const current = await fetch(`/api/public/passport/${encodeURIComponent(signed.lot)}`, {
+            cache: "no-store", signal: requestSignal,
+          }).then(async (response) => {
+            if (!response.ok) return null;
+            const dto = await response.json() as PublicPassportDto;
+            if (dto.lotCode !== signed.lot || !Number.isInteger(dto.effectiveRevision) || typeof dto.status !== "string") return null;
+            return { effectiveRevision: dto.effectiveRevision, status: dto.status };
+          }).catch(() => null);
+          if (cancelled) return;
+          setValue(signed.lot);
+          setScan({ signed, current });
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 150));
@@ -125,7 +140,7 @@ export function LookupWidget() {
         <input
           id="lot-code"
           value={value}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => { setValue(event.target.value); setScan(null); }}
           placeholder="MN-CU-2026-XXXX"
           autoComplete="off"
           spellCheck={false}
@@ -152,6 +167,25 @@ export function LookupWidget() {
           ⌁ PDF тайлан шалгах
         </a>
       </div>
+      {scan && (
+        <PublicFreshness key={`${scan.signed.lot}:${scan.signed.revision}`}>
+        <section className="banner warning form-stack" aria-label="Уншуулсан QR-ийн мэдээлэл">
+          <p role="status">QR-ийн гарын үсэг бүртгэлтэй таарлаа. Энэ нь биет лац, ачилтын агууламжийг батлахгүй.</p>
+          <dl className="result-list">
+            <div><dt>Уншуулсан QR</dt><dd>Rev.{scan.signed.revision} · {passportStateLabel(scan.signed.revisionState)}</dd></div>
+            <div><dt>Бүртгэлийн одоогийн паспорт</dt><dd>{scan.current
+              ? `Rev.${scan.current.effectiveRevision} · ${passportStateLabel(scan.current.status)}`
+              : "Одоогийн төлөвийг уншиж чадсангүй."}</dd></div>
+          </dl>
+          {scan.current && scan.signed.revision !== scan.current.effectiveRevision &&
+            <strong>Уншуулсан QR нь одоогийн хувилбар биш.</strong>}
+          {scan.current && scan.current.status !== "ANCHORED_EFFECTIVE" &&
+            <strong>Ачилтын одоогийн паспорт хүчинтэй гэж батлагдаагүй.</strong>}
+          {!scan.current && <p>Гарын үсэг таарсан нь одоогийн хүчинтэй төлөвийг батлахгүй.</p>}
+          <button type="submit" className="button secondary">Одоогийн паспортыг нээх</button>
+        </section>
+        </PublicFreshness>
+      )}
       <div className="scanner-sheet" hidden={phase === "idle"} style={phase === "idle" ? { display: "none" } : undefined}>
           <video ref={video} muted playsInline aria-label="QR уншуулах камер" />
           <p role="status">{phase === "opening" ? "Камерын зөвшөөрөл хүлээж байна…" : phase === "verifying" ? "Гарын үсгийг бүртгэлээр шалгаж байна…" : "QR кодоо камерт тааруулна уу."}</p>

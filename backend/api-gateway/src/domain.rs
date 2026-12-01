@@ -136,8 +136,10 @@ pub(crate) struct WeighbridgeRow {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct WeighbridgeImportRequest {
     batch_id: Uuid,
+    lot_id: Uuid,
     rows: Vec<WeighbridgeRow>,
 }
 
@@ -146,11 +148,10 @@ pub(crate) async fn import_weighbridge_rows(
     headers: HeaderMap,
     Json(request): Json<WeighbridgeImportRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let auth = authorize(
-        &headers,
-        &state,
-        &[UserRole::MineOperator, UserRole::SecurityAdmin],
-    )?;
+    let auth = authorize(&headers, &state, &[UserRole::MineOperator])?;
+    if request.batch_id.is_nil() || request.lot_id.is_nil() {
+        return Err(ApiError::unprocessable("INVALID_WEIGHBRIDGE_BATCH_BINDING"));
+    }
     if request.rows.is_empty() || request.rows.len() > 5000 {
         return Err(ApiError::unprocessable("INVALID_WEIGHBRIDGE_BATCH_SIZE"));
     }
@@ -161,25 +162,82 @@ pub(crate) async fn import_weighbridge_rows(
     let batch_hash = sha256_hex(&canonicalize(&batch_payload).map_err(ApiError::internal)?);
     let pool = require_pool(&state)?;
     let actor_id = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
-    let actor_org = Uuid::parse_str(&auth.org_id).ok();
+    let actor_org = postgres::parse_uuid(&auth.org_id, "INVALID_ORG")?;
+    let lot_id = request.lot_id;
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    let mut imported = 0_u64;
-    let mut duplicates = 0_u64;
-    let mut lot_ids = Vec::with_capacity(request.rows.len());
-    for row in request.rows {
-        let lot = sqlx::query("select id,org_id from public.lots where mv_license=$1 order by created_at desc limit 1")
-            .bind(&row.mv_license)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::unprocessable("WEIGHBRIDGE_LOT_NOT_FOUND"))?;
-        let lot_id: Uuid = lot.try_get("id").map_err(ApiError::internal)?;
-        let lot_org: Uuid = lot.try_get("org_id").map_err(ApiError::internal)?;
-        if auth.role == UserRole::MineOperator && actor_org != Some(lot_org) {
-            return Err(ApiError::forbidden("LOT_NOT_OWNED"));
+    sqlx::query_scalar::<_, Uuid>(
+        r#"select u.id from public.users u
+           join public.user_roles r on r.user_id=u.id
+           where u.id=$1 and u.org_id=$2 and u.is_active and r.role='MINE_OPERATOR'
+           for share of u,r"#,
+    )
+    .bind(actor_id)
+    .bind(actor_org)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::forbidden("ACTIVE_MINE_OPERATOR_REQUIRED"))?;
+
+    // A same-operator retry or reuse of a batch UUID must serialize even if
+    // it asserts a different lot. The receipt itself remains immutable.
+    sqlx::query(
+        "select pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 884510387))",
+    )
+    .bind(actor_id.to_string())
+    .bind(request.batch_id.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    let mv_license = sqlx::query_scalar::<_, String>(
+        "select mv_license from public.lots where id=$1 and org_id=$2 for share",
+    )
+    .bind(lot_id)
+    .bind(actor_org)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::forbidden("LOT_NOT_OWNED"))?;
+    if let Some((stored_lot_id, stored_hash, imported, duplicates)) =
+        sqlx::query_as::<_, (Uuid, String, i32, i32)>(
+            r#"select lot_id,batch_jcs_sha256::text,imported,duplicates
+               from public.weighbridge_import_batches where submitted_by=$1 and batch_id=$2"#,
+        )
+        .bind(actor_id)
+        .bind(request.batch_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        if stored_lot_id != lot_id || stored_hash != batch_hash {
+            return Err(ApiError::conflict("IDEMPOTENCY_PAYLOAD_MISMATCH"));
         }
-        let source = serde_json::to_value(&row).map_err(ApiError::internal)?;
-        let source_hash = sha256_hex(&canonicalize(&source).map_err(ApiError::internal)?);
+        tx.commit().await.map_err(ApiError::internal)?;
+        return Ok(weighbridge_receipt(
+            StatusCode::OK,
+            request.batch_id,
+            lot_id,
+            imported,
+            duplicates,
+            &batch_hash,
+        ));
+    }
+    if request.rows.iter().any(|row| row.mv_license != mv_license) {
+        return Err(ApiError::unprocessable("WEIGHBRIDGE_LICENSE_MISMATCH"));
+    }
+
+    let mut imported = 0_i32;
+    let mut duplicates = 0_i32;
+    let mut ordered_rows: Vec<_> = request.rows.iter().collect();
+    // Different batch IDs can overlap on tickets; acquire them in a single
+    // deterministic order without changing the originally hashed batch order.
+    ordered_rows.sort_by(|a, b| {
+        (a.ticket_no.trim(), a.weighed_at_utc).cmp(&(b.ticket_no.trim(), b.weighed_at_utc))
+    });
+    for row in ordered_rows {
+        let source = serde_json::to_value(row).map_err(ApiError::internal)?;
+        let legacy_hash = sha256_hex(&canonicalize(&source).map_err(ApiError::internal)?);
+        let bound_source = json!({"lot_id":lot_id,"row":source});
+        let source_hash = sha256_hex(&canonicalize(&bound_source).map_err(ApiError::internal)?);
         let result = sqlx::query(
             r#"insert into public.weighbridge_events
                (batch_id,lot_id,org_id,submitted_by,ticket_no,truck_plate,gross_kg,tare_kg,
@@ -189,7 +247,7 @@ pub(crate) async fn import_weighbridge_rows(
         )
         .bind(request.batch_id)
         .bind(lot_id)
-        .bind(lot_org)
+        .bind(actor_org)
         .bind(actor_id)
         .bind(row.ticket_no.trim())
         .bind(row.truck_plate.trim().to_uppercase())
@@ -197,37 +255,53 @@ pub(crate) async fn import_weighbridge_rows(
         .bind(&row.tare_kg)
         .bind(&row.net_kg)
         .bind(row.weighed_at_utc)
-        .bind(&row.mv_license)
+        .bind(&mv_license)
         .bind(&source_hash)
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
         if result.rows_affected() == 1 {
             imported += 1;
-            lot_ids.push(lot_id);
         } else {
-            let stored_hash: String = sqlx::query_scalar(
-                r#"select source_jcs_sha256::text from public.weighbridge_events
+            let (stored_lot_id, stored_hash): (Uuid, String) = sqlx::query_as(
+                r#"select lot_id,source_jcs_sha256::text from public.weighbridge_events
                    where org_id=$1 and ticket_no=$2 and weighed_at_utc=$3"#,
             )
-            .bind(lot_org)
+            .bind(actor_org)
             .bind(row.ticket_no.trim())
             .bind(row.weighed_at_utc)
             .fetch_one(&mut *tx)
             .await
             .map_err(ApiError::internal)?;
-            if stored_hash != source_hash {
+            if stored_lot_id != lot_id || (stored_hash != source_hash && stored_hash != legacy_hash)
+            {
                 return Err(ApiError::conflict("IDEMPOTENCY_PAYLOAD_MISMATCH"));
             }
             duplicates += 1;
         }
     }
+    sqlx::query(
+        r#"insert into public.weighbridge_import_batches
+           (submitted_by,batch_id,lot_id,org_id,mv_license,batch_jcs_sha256,imported,duplicates)
+           values ($1,$2,$3,$4,$5,$6,$7,$8)"#,
+    )
+    .bind(actor_id)
+    .bind(request.batch_id)
+    .bind(lot_id)
+    .bind(actor_org)
+    .bind(&mv_license)
+    .bind(&batch_hash)
+    .bind(imported)
+    .bind(duplicates)
+    .execute(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
     postgres::append_audit(
         &mut tx,
         actor_id,
         auth.role,
         "WEIGHBRIDGE_BATCH_IMPORTED",
-        None,
+        Some(lot_id),
         None,
         "TAURI_DESKTOP",
         &batch_hash,
@@ -235,18 +309,35 @@ pub(crate) async fn import_weighbridge_rows(
     )
     .await?;
     tx.commit().await.map_err(ApiError::internal)?;
-    lot_ids.sort_unstable();
-    lot_ids.dedup();
-    Ok((
+    Ok(weighbridge_receipt(
         StatusCode::CREATED,
+        request.batch_id,
+        lot_id,
+        imported,
+        duplicates,
+        &batch_hash,
+    ))
+}
+
+fn weighbridge_receipt(
+    status: StatusCode,
+    batch_id: Uuid,
+    lot_id: Uuid,
+    imported: i32,
+    duplicates: i32,
+    batch_hash: &str,
+) -> (StatusCode, Json<Value>) {
+    (
+        status,
         Json(json!({
-            "batch_id":request.batch_id,
+            "batch_id":batch_id,
+            "lot_id":lot_id,
             "imported":imported,
             "duplicates":duplicates,
-            "lot_ids":lot_ids,
+            "lot_ids":[lot_id],
             "batch_jcs_sha256":batch_hash,
         })),
-    ))
+    )
 }
 
 fn validate_weighbridge_row(row: &WeighbridgeRow) -> Result<(), ApiError> {

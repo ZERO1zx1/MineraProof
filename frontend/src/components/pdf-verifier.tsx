@@ -8,6 +8,7 @@ type Classified = ReturnType<typeof classifyPdf>;
 type Result =
   | { state: "IDLE" | "HASHING" }
   | { state: "ERROR"; code: string }
+  | { state: "REGISTRY_UNAVAILABLE"; code: string; localHash: string }
   | (Classified & { lot: string; hash: string });
 type WorkerReply = { ok: boolean; hash?: string; code?: string };
 
@@ -35,6 +36,14 @@ export function PdfVerifier({ initialLot = "", allowDemo = false }: { initialLot
   useEffect(() => () => {
     request.current?.abort();
     worker.current?.terminate();
+  }, []);
+
+  useEffect(() => {
+    const invalidate = () => setResult((previous) => "hash" in previous
+      ? { state: "REGISTRY_UNAVAILABLE", code: "Холболт тасарсан. Холбогдоод тайланг дахин шалгана уу.", localHash: previous.hash }
+      : previous);
+    window.addEventListener("offline", invalidate);
+    return () => window.removeEventListener("offline", invalidate);
   }, []);
 
   function verify(event: FormEvent<HTMLFormElement>) {
@@ -73,13 +82,17 @@ export function PdfVerifier({ initialLot = "", allowDemo = false }: { initialLot
             "/api/public/passport/" + encodeURIComponent(code) + "/pdf-revisions",
             { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]) },
           );
-          if (!response.ok) throw new Error("REGISTRY_LOOKUP_FAILED");
+          if (!response.ok) throw new Error(response.status === 404 ? "LOT_NOT_FOUND" : "REGISTRY_UNAVAILABLE");
           const registry = await response.json() as PdfRegistry;
           if (!controller.signal.aborted)
             setResult({ ...classifyPdf(data.hash, registry), lot: registry.lotCode, hash: data.hash });
-        } catch {
-          if (!controller.signal.aborted)
-            setResult({ state: "ERROR", code: "Ачилтын бүртгэлийг уншиж чадсангүй. Дугаар, холболтоо шалгана уу." });
+        } catch (cause) {
+          if (controller.signal.aborted) return;
+          if (cause instanceof Error && cause.message === "LOT_NOT_FOUND") {
+            setResult({ state: "REGISTRY_UNAVAILABLE", code: "Ачилт олдсонгүй. Дугаараа шалгана уу.", localHash: data.hash });
+          } else {
+            setResult({ state: "REGISTRY_UNAVAILABLE", code: "Ачилтын бүртгэлтэй холбогдсонгүй. Холбогдсоны дараа дахин шалгана уу.", localHash: data.hash });
+          }
         }
       };
       job.postMessage(file);
@@ -155,6 +168,13 @@ function ResultBanner({ result }: { result: Result }) {
   if (result.state === "IDLE") return null;
   if (result.state === "HASHING") return <p className="banner" role="status">PDF шалгаж байна…</p>;
   if (result.state === "ERROR") return <p className="banner danger" role="status">{result.code}</p>;
+  if (result.state === "REGISTRY_UNAVAILABLE") return (
+    <div className="banner warning" role="status">
+      <strong>Зөвхөн файлын SHA-256 тооцсон. Тайлангийн хүчинтэй эсэх тодорхойгүй.</strong>
+      <p>{result.code}</p>
+      <p className="mono" style={{ overflowWrap: "anywhere" }}>{result.localHash}</p>
+    </div>
+  );
   if (!("hash" in result)) return null;
   const labels = {
     VERIFIED: "Таарсан, хүчинтэй",
