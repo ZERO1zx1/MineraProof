@@ -144,6 +144,36 @@ class ApiService {
         .toList();
   }
 
+  Future<Map<String, dynamic>> getCustody(String token, String lotId) =>
+      _getJson(
+        '/api/v1/lots/${Uri.encodeComponent(lotId)}/samples',
+        bearerToken: token,
+      );
+
+  Future<Map<String, dynamic>> getRoute(String token, String lotId) => _getJson(
+    '/api/v1/lots/${Uri.encodeComponent(lotId)}/gps/route',
+    bearerToken: token,
+  );
+
+  Future<Map<String, dynamic>> changeCustody(
+    String token,
+    String lotId,
+    String sampleCode,
+    String action,
+    Map<String, String> fields,
+    String signature,
+  ) {
+    final base = '/api/v1/lots/${Uri.encodeComponent(lotId)}/samples';
+    final path = action == 'register'
+        ? base
+        : '$base/${Uri.encodeComponent(sampleCode)}/$action';
+    return _postJson(path, {
+      if (action == 'register') 'sample_code': sampleCode,
+      ...fields,
+      'signature': signature,
+    }, bearerToken: token);
+  }
+
   Future<String> ensureAccessToken(String bearerToken) async {
     final response = await _client
         .get(

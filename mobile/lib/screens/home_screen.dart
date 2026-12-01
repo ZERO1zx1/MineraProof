@@ -20,6 +20,7 @@ import '../services/gps_payload.dart';
 import '../services/nfc_service.dart';
 import '../services/origin_http_client.dart';
 import '../services/sync_service.dart';
+import 'custody_screen.dart';
 import 'field_lot_entry_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -900,6 +901,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   : () => _run(() => _loadLots(_accessToken!)),
               icon: const Icon(Icons.refresh),
               label: const Text('Ачилтын жагсаалт шинэчлэх'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _busy || !_hasSelectedLot
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => CustodyScreen(
+                          api: _api,
+                          signer: _signer,
+                          token: _accessToken!,
+                          lotId: _lotId.text,
+                          userId: _userId!,
+                          role: _role!,
+                        ),
+                      ),
+                    ),
+              icon: const Icon(Icons.inventory_2_outlined),
+              label: const Text('Сорьц ба маршрут'),
             ),
             FilledButton.icon(
               onPressed: _busy || !_hasSelectedLot ? null : _captureGps,
