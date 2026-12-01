@@ -16,6 +16,7 @@ import { DriverTrack } from "@/components/driver-track";
 import { AssayWorkbench } from "@/components/assay-workbench";
 import { SampleCustody } from "@/components/sample-custody";
 import { SignerSetup } from "@/components/signer-setup";
+import { canDecideExport, exportReview, type ExportReview } from "@/lib/export-review";
 import { signPayload } from "@/lib/browser-signer";
 import { canonicalBytes, sha256, toHex } from "@/lib/crypto-jcs";
 
@@ -718,7 +719,6 @@ function BuyerWorkbench({
   busy: boolean;
   guard: Guard;
 }) {
-  type Review = { effective_revision: number; revision_sha256: string; assay_sha256: string; status: string };
   type Contract = {
     contract_ref_code: string;
     buyer_org_id: string;
@@ -728,7 +728,7 @@ function BuyerWorkbench({
   };
   const [contract, setContract] = useState<Contract | null>(null);
   const [contractError, setContractError] = useState("");
-  const [review, setReview] = useState<Review | null>(null);
+  const [review, setReview] = useState<ExportReview | null>(null);
   const [gateError, setGateError] = useState("");
   const [gateNotice, setGateNotice] = useState("");
   const [signingGate, setSigningGate] = useState(false);
@@ -738,27 +738,29 @@ function BuyerWorkbench({
     setGateNotice("");
     const value = await run(`lots/${lotId}/export-gate`);
     if (!value || typeof value !== "object") return;
-    const candidate = value as Partial<Review>;
-    if (!Number.isInteger(candidate.effective_revision) ||
-        typeof candidate.revision_sha256 !== "string" ||
-        typeof candidate.assay_sha256 !== "string" ||
-        candidate.status !== "ANCHORED_EFFECTIVE") {
-      setGateError("Шийдвэр гаргахад бэлэн, баталгаажсан PDF хувилбар алга.");
+    const candidate = exportReview(value);
+    if (!candidate) {
+      setGateError("Шийдвэрт холбох PDF болон хувилбарын баталгаатай бүртгэл алга.");
       return;
     }
-    setReview(candidate as Review);
+    setReview(candidate);
   }
   async function gate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!review || signingGate) return;
     const form = new FormData(event.currentTarget);
+    const decision = String(form.get("decision"));
+    if (!canDecideExport(review, decision)) {
+      setGateError("Маргаантай тайланг зөвшөөрөх боломжгүй.");
+      return;
+    }
     const payload = {
       event: "EXPORT_GATE_DECISION_V2",
       lot_id: lotId,
       expected_revision: review.effective_revision,
       expected_revision_sha256: review.revision_sha256,
       expected_assay_sha256: review.assay_sha256,
-      decision: String(form.get("decision")),
+      decision,
       reason_code: String(form.get("reason_code")),
       note: String(form.get("note") || "") || null,
     };
@@ -773,10 +775,12 @@ function BuyerWorkbench({
       setReview(null);
       if (!response) setGateError("Шийдвэр батлагдаагүй. Доорх үр дүнг шалгаад, хувилбарыг дахин уншина уу.");
       else if (payload.decision === "BLOCK") {
-        const queued = (response as { revocation_anchor_status?: string }).revocation_anchor_status === "QUEUED";
-        setGateNotice(queued
-          ? "Паспорт бүртгэлд хүчингүй болсон. Блокчэйний баталгааг хүлээж байна."
-          : "Хориглосон шийдвэр бүртгэгдсэн. Блокчэйний баталгааг нийтийн паспортоос тусад нь шалгана уу.");
+        const anchor = (response as { revocation_anchor_status?: string }).revocation_anchor_status;
+        setGateNotice(anchor === "LOCAL_ONLY"
+          ? "Зөвхөн жишээ орчинд хүчингүй болгосон. Блокчэйнд илгээгээгүй."
+          : anchor === "QUEUED"
+            ? "Паспорт бүртгэлд хүчингүй болсон. Блокчэйний баталгааг хүлээж байна."
+            : "Хориглосон шийдвэр бүртгэгдсэн. Блокчэйний баталгааг нийтийн паспортоос тусад нь шалгана уу.");
       }
     } catch {
       setGateError("Гарын үсэг үүсгэж чадсангүй. Энэ хөтөчийн түлхүүрээ шалгана уу.");
@@ -865,13 +869,16 @@ function BuyerWorkbench({
         )}
         {gateNotice && <p className="banner warning" role="status">{gateNotice}</p>}
         {gateError && <p className="banner warning" role="alert">{gateError}</p>}
-        <form className="form-stack" onSubmit={guard(gate)}>
+        {review?.status === "DISPUTED" && <p className="banner warning" role="status">
+          Энэ ачилт маргаантай. Зөвхөн дээрх тайлангийн яг энэ хувилбарыг хориглож болно.
+        </p>}
+        <form key={review ? `${review.effective_revision}:${review.revision_sha256}:${review.status}` : "no-review"} className="form-stack" onSubmit={guard(gate)}>
           <div className="field">
             <label htmlFor="decision">Шийдвэр</label>
             <select id="decision" name="decision" required defaultValue="">
               <option value="" disabled>Шийдвэр сонгоно уу</option>
-              <option value="APPROVE">Зөвшөөрөх</option>
-              <option value="HOLD">Түр хойшлуулах</option>
+              <option value="APPROVE" disabled={review?.status !== "ANCHORED_EFFECTIVE"}>Зөвшөөрөх</option>
+              <option value="HOLD" disabled={review?.status !== "ANCHORED_EFFECTIVE"}>Түр хойшлуулах</option>
               <option value="BLOCK">Хориглох</option>
             </select>
           </div>

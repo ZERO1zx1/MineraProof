@@ -22,9 +22,6 @@ export function PassportInstall() {
     media.addEventListener("change", update);
     window.addEventListener("appinstalled", installed);
     window.addEventListener("beforeinstallprompt", intercept);
-    if (window.isSecureContext && "serviceWorker" in navigator) {
-      void navigator.serviceWorker.register("/passport-app-worker.js", { scope: "/passport-app" }).catch(() => {});
-    }
     return () => {
       media.removeEventListener("change", update);
       window.removeEventListener("appinstalled", installed);

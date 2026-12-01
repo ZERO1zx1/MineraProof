@@ -32,6 +32,7 @@ async function fixture() {
     lot_code: lot, mv_license: license, revision: 1, revision_sha256: "ab".repeat(16) + "cd".repeat(16),
     public_key_ed25519: Buffer.from(await getPublicKeyAsync(key)).toString("base64url"),
     key_registered_at: new Date(now - 86_400_000).toISOString(), key_revoked_at: null,
+    lot_status: "ANCHORED_EFFECTIVE", revision_state: "SUPERSEDED",
   };
   return { signature, pack, trust };
 }
@@ -41,7 +42,7 @@ test("accepts a strict signed COSE locator only against the authoritative revisi
   await expect(checkSignedQr(pack(signature), async (id, revision) => {
     expect([id, revision]).toEqual([lot, 1]);
     return trust;
-  }, now)).resolves.toBe(lot);
+  }, now)).resolves.toEqual({ lot, revision: 1, revisionState: "SUPERSEDED", lotState: "ANCHORED_EFFECTIVE" });
   await expect(checkSignedQr(pack(signature), async () => ({ ...trust, revision: 2 }), now)).rejects.toThrow("QR_TRUST");
   await expect(checkSignedQr(pack(signature), async () => ({ ...trust, key_revoked_at: new Date(now).toISOString() }), now)).rejects.toThrow("QR_TRUST");
   const invalid = new Uint8Array(signature);

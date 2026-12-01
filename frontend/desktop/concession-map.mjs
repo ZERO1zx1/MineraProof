@@ -1,3 +1,4 @@
+import { nativeApiFetch, normalizeApiOrigin } from "./api-client.mjs";
 import { LngLatBounds, Map as MapLibreMap, NavigationControl, setWorkerUrl } from "./maplibre/maplibre-gl.mjs";
 
 setWorkerUrl(new URL("./maplibre/maplibre-gl-worker.mjs", import.meta.url).href);
@@ -16,8 +17,11 @@ form.addEventListener("submit", async (event) => {
   container.hidden = true;
   try {
     const lot = form.querySelector("input").value.trim();
-    const base = document.querySelector("#api").value.trim().replace(/\/$/, "");
-    const response = await window.__TAURI__.http.fetch(`${base}/api/v1/public/passport/${encodeURIComponent(lot)}`);
+    const base = normalizeApiOrigin(document.querySelector("#api").value);
+    const response = await nativeApiFetch(
+      (url, options) => window.__TAURI__.http.fetch(url, options),
+      base, `/api/v1/public/passport/${encodeURIComponent(lot)}`,
+    );
     if (!response.ok) throw new Error("Багц олдсонгүй. Код болон серверийн хаягийг шалгана уу.");
     const passport = await response.json();
     const polygon = passport.concessionGeoJson;

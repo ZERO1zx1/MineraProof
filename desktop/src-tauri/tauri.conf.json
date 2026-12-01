@@ -9,7 +9,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [{ "title": "MineraProof", "width": 1440, "height": 900, "minWidth": 1024, "minHeight": 700 }],
-    "security": { "csp": "default-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:8080 ws://127.0.0.1:8080; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:" }
+    "security": { "csp": "default-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:8080 ws://127.0.0.1:8080 http://localhost:8080 ws://localhost:8080; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:" }
   },
   "plugins": {
     "http": { "scopeRedirects": true },

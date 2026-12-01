@@ -6,7 +6,8 @@ export type RevisionState =
   | "ANCHORED_EFFECTIVE"
   | "SUPERSEDED"
   | "REVOKED"
-  | "VOIDED";
+  | "VOIDED"
+  | "DISPUTED";
 
 export interface PublicPassportDto {
   lotCode: string;
@@ -16,7 +17,7 @@ export interface PublicPassportDto {
   labPdfSha256: string | null;
   irecCertId: string | null;
   anchorTxHash: string | null;
-  revocationAnchorStatus?: "QUEUED" | "SUBMITTED" | "CONFIRMED" | "NEEDS_REVIEW" | null;
+  revocationAnchorStatus?: "QUEUED" | "SUBMITTED" | "CONFIRMED" | "NEEDS_REVIEW" | "LOCAL_ONLY" | null;
   revocationTxHash?: string | null;
   revocationChainId?: number | null;
   concessionGeoJson: GeoJsonPolygon;

@@ -60,19 +60,24 @@ export interface PublicQrTrust {
   mv_license: string;
   revision: number;
   revision_sha256: string;
+  lot_status: string;
+  revision_state: string;
   public_key_ed25519: string;
   key_registered_at: string | null;
   key_revoked_at: string | null;
 }
 
+export type VerifiedQr = { lot: string; revision: number; revisionState: string; lotState: string };
+
 export async function checkSignedQr(
   raw: string,
   resolve: (lot: string, revision: number) => Promise<PublicQrTrust>,
   now = Date.now(),
-): Promise<string> {
+): Promise<VerifiedQr> {
   const p = parseQr(raw);
   const trust = await resolve(p.lot, p.revision);
   if (trust.lot_code !== p.lot || trust.mv_license !== p.license || trust.revision !== p.revision ||
+      typeof trust.revision_state !== "string" || typeof trust.lot_status !== "string" ||
       !/^[0-9a-f]{64}$/i.test(trust.revision_sha256) ||
       !trust.revision_sha256.toLowerCase().startsWith(toHex(p.prefix)) ||
       !/^[A-Za-z0-9_-]{43}=?$/.test(trust.public_key_ed25519)) throw new Error("QR_TRUST");
@@ -86,5 +91,5 @@ export async function checkSignedQr(
   const signed = encode(["Signature1", p.headers, new Uint8Array(0), p.payload]);
   if (key.length !== 32 || !await verifyAsync(p.signature, signed, key, { zip215: false }))
     throw new Error("QR_TRUST");
-  return p.lot;
+  return { lot: p.lot, revision: p.revision, revisionState: trust.revision_state, lotState: trust.lot_status };
 }

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:8080 ws://127.0.0.1:8080 https: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; img-src 'self' data: blob:" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:8080 ws://127.0.0.1:8080 http://localhost:8080 ws://localhost:8080 https: wss:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; img-src 'self' data: blob:" />
     <title>MineraProof Desktop</title>
     <link rel="stylesheet" href="maplibre/maplibre-gl.css">
     <style>
@@ -16,7 +16,7 @@
     <main>
       <span class="tag">TAURI V2 · STRONGHOLD · SQLITE</span><h1>MineraProof Desktop</h1>
       <p>60 секундийн ephemeral Ed25519 remote approval. Desktop private key зөвхөн challenge-ийн memory-д, session token Stronghold vault-д байна.</p>
-      <div class="card"><strong>Connection & encrypted vault</strong><input id="api" value="http://127.0.0.1:8080" aria-label="API base URL"><input id="vault-password" type="password" autocomplete="current-password" placeholder="Stronghold vault passphrase"></div>
+      <div class="card"><strong>Connection & encrypted vault</strong><input id="api" value="http://127.0.0.1:8080" aria-label="API серверийн хаяг" spellcheck="false"><input id="vault-password" type="password" autocomplete="current-password" placeholder="Stronghold vault passphrase"></div>
       <div class="grid">
         <section class="card"><strong>Remote mobile approval</strong><button id="remote">QR/NFC challenge эхлүүлэх</button><div id="qr"></div><p id="challenge" class="mono">Хүлээж байна.</p></section>
         <section class="card"><strong>Password fallback</strong><input id="identifier" autocomplete="username" placeholder="Email / +976 phone"><input id="password" type="password" autocomplete="current-password" placeholder="Password"><button id="login">Нэвтрэх</button><p id="session" class="mono">Session үүсээгүй.</p></section>
@@ -27,7 +27,15 @@
           <button id="csv-template" type="button">CSV загвар татах</button>
           <fieldset id="csv-columns" hidden><legend>2. Багана тааруулах</legend><div id="csv-column-fields"></div></fieldset>
           <button id="validate-csv" type="button" disabled>3. Мөрүүдийг шалгах</button>
-          <button id="queue-csv" type="button" disabled>4. Зөв мөрүүдийг дараалалд хадгалах</button>
+          <div class="card">
+            <label for="weighbridge-lot">4. Баталгаатай багцын UUID</label>
+            <input id="weighbridge-lot" list="weighbridge-known-lots" placeholder="Багцын UUID (MV лиценз биш)" spellcheck="false">
+            <datalist id="weighbridge-known-lots"></datalist>
+            <button id="weighbridge-list-lots" type="button">Миний багцын жагсаалтыг ачаалах</button>
+            <button id="weighbridge-check-lot" type="button">Багцыг онлайнаар баталгаажуулж хадгалах</button>
+            <p id="weighbridge-lot-status" class="mono" role="status">Оффлайнд өмнө хадгалсан багцаа сонгоно уу.</p>
+          </div>
+          <button id="queue-csv" type="button" disabled>5. Зөв мөрүүдийг сонгосон багцад хадгалах</button>
           <p id="csv-status" class="mono" role="status">CSV файл сонгоно уу.</p>
           <fieldset id="csv-review" hidden>
             <legend>Мөрийн хяналт</legend>
@@ -75,7 +83,7 @@
         <form method="dialog"><button>Хаах</button></form>
       </dialog>
     </main>
-    <script src="stronghold.js"></script><script src="sql.js"></script><script src="http.js"></script><script src="qrcode.js"></script><script src="app.js"></script>
+    <script src="stronghold.js"></script><script src="sql.js"></script><script src="http.js"></script><script src="qrcode.js"></script><script type="module" src="app.js"></script>
     <script type="module" src="concession-map.mjs"></script>
   </body>
 </html>

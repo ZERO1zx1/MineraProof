@@ -21,6 +21,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ lot
     return NextResponse.json({
       lot_code: data.lot_code, mv_license: data.mv_license, revision: data.revision,
       revision_sha256: data.revision_sha256, public_key_ed25519: data.public_key_ed25519,
+      lot_status: data.lot_status, revision_state: data.revision_state,
       key_registered_at: data.key_registered_at, key_revoked_at: data.key_revoked_at,
     } satisfies PublicQrTrust, { headers });
   } catch {

@@ -18,6 +18,11 @@ pub fn run() {
           );
         "#,
         kind: tauri_plugin_sql::MigrationKind::Up,
+    }, tauri_plugin_sql::Migration {
+        version: 2,
+        description: "bind weighbridge outbox to exact lot, origin and user",
+        sql: include_str!("../migrations/0002_bind_weighbridge.sql"),
+        kind: tauri_plugin_sql::MigrationKind::Up,
     }];
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())

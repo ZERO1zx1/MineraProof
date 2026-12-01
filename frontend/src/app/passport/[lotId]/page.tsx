@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { passportCode } from "@/lib/passport-code";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import type { PublicPassportDto } from "@/types/passport";
+import { PassportOfflinePreparation } from "@/components/passport-offline-preparation";
+import { PublicFreshness } from "@/components/public-freshness";
+import { PublicNavigation } from "@/components/public-navigation";
+import { passportStateLabel } from "@/lib/passport-state";
 import { ConcessionMap } from "@/components/concession-map";
 
 export const metadata: Metadata = { title: "Ачилтын паспорт" };
@@ -35,13 +38,12 @@ export default async function PassportPage({
           <span className="eyebrow">НИЙТИЙН ПАСПОРТ</span>
           <h1 className="mono">{code ?? "Ачилтын паспорт"}</h1>
         </header>
+        <PassportOfflinePreparation />
         <div className="banner warning">
           <strong>{error === "LOT_NOT_FOUND" ? "Ачилт олдсонгүй" : "Бүртгэлтэй холбогдсонгүй"}</strong>
           <p>{error === "LOT_NOT_FOUND" ? "Код эсвэл лицензийн дугаараа шалгана уу." : "Түр хүлээгээд дахин оролдоно уу."}</p>
         </div>
-        <Link className="button secondary" href="/passport-app">
-          ← Дахин хайх
-        </Link>
+        <PublicNavigation href="/passport-app">← Дахин хайх</PublicNavigation>
       </div>
     );
 
@@ -56,17 +58,21 @@ export default async function PassportPage({
         <h1 className="mono">{passport.lotCode}</h1>
         <p>Энд арилжааны үнэ болон жолоочийн хувийн мэдээллийг харуулахгүй.</p>
       </header>
+      <PassportOfflinePreparation />
       {passport.isSynthetic && <p className="banner warning">Зохиомол демо өгөгдөл. Бодит лабораторийн тайлан, блокчэйний гүйлгээ биш.</p>}
+      <PublicFreshness>
       <div className={`banner ${valid ? "success" : "warning"}`}>
-        <strong>{valid ? "✓ Хүчинтэй" : passport.status === "VOIDED" ? "Хүчингүй" : "Хүчинтэй гэж батлагдаагүй"}</strong>
+        <strong>{valid ? "✓ Хүчинтэй" : passportStateLabel(passport.status)}</strong>
         {passport.effectiveRevision > 0 && <> · Хувилбар {passport.effectiveRevision}</>}
-        {voided && !passport.isSynthetic && <p>
+        {voided && revocation === "LOCAL_ONLY" && <p>Зөвхөн жишээ орчинд хүчингүй болгосон. Блокчэйнд илгээгээгүй.</p>}
+        {voided && !passport.isSynthetic && revocation !== "LOCAL_ONLY" && <p>
           {immutableVoid ? "Хүчингүй болгосон тэмдэглэгээ блокчэйнд баталгаажсан."
             : revocation === "QUEUED" || revocation === "SUBMITTED" ? "Бүртгэлд хүчингүй. Блокчэйний баталгааг хүлээж байна."
             : revocation === "NEEDS_REVIEW" ? "Бүртгэлд хүчингүй. Блокчэйний баталгааг нягталж байна."
             : "Бүртгэлд хүчингүй. Блокчэйний баталгааны мэдээлэл алга."}
         </p>}
       </div>
+      </PublicFreshness>
       <div className="data-grid">
         <Data label="MV лиценз" value={passport.mvLicense} />
         <Data
@@ -91,12 +97,8 @@ export default async function PassportPage({
       </div>
       <ConcessionMap polygon={passport.concessionGeoJson} />
       <div className="passport-actions">
-        <Link className="button secondary" href={{ pathname: "/verify", query: { lot: passport.lotCode } }}>
-          Энэ ачилтын PDF шалгах
-        </Link>
-        <Link className="button secondary" href="/passport-app">
-          Өөр паспорт
-        </Link>
+        <PublicNavigation href={`/verify?lot=${encodeURIComponent(passport.lotCode)}`}>Энэ ачилтын PDF шалгах</PublicNavigation>
+        <PublicNavigation href="/passport-app">Өөр паспорт</PublicNavigation>
       </div>
     </div>
   );

@@ -35,7 +35,7 @@ jobs:
         env:
           MINERAPROOF_GPS_TEST_DATABASE_URL: postgresql://gps_test:gps_test_only@127.0.0.1:${{ job.services.gps_test_db.ports[5432] }}/mineraproof_gps_test
         run: |
-          cargo test --locked -p mineraproof-api-gateway --test gps_postgres --test pdf_revisions_postgres -- --ignored
+          cargo test --locked -p mineraproof-api-gateway --test gps_postgres --test pdf_revisions_postgres --test weighbridge_postgres -- --ignored
           cargo test --locked -p mineraproof-chain-anchor --bin mineraproof-chain-anchor -- --ignored
           cargo test --locked -p mineraproof-api-gateway --lib readiness_recovers_when_a_real_postgres_connection_becomes_available -- --ignored
 
@@ -136,6 +136,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - working-directory: desktop/src-tauri
         run: cargo fmt -- --check && cargo check --locked
+      - run: node --test frontend/scripts/desktop.test.mjs
       - run: npm run build:desktop
       - run: python3 scripts/scan_build_artifacts.py desktop/dist
 
