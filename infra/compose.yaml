@@ -26,9 +26,26 @@ services:
     environment:
       API_BIND: 0.0.0.0:8080
       DATABASE_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:?Run ./mineraproof env first}@postgres:5432/mineraproof
+      DATABASE_MAX_CONNECTIONS: "${DATABASE_MAX_CONNECTIONS:-20}"
       AI_ASSISTANT_URL: http://ai-assistant:8091
       DOC_PARSER_URL: http://doc-parser:8090
     ports: ["127.0.0.1:8080:8080"]
+    stop_grace_period: 20s
+    healthcheck:
+      # The Debian runtime includes Bash, not curl. Docker bounds the probe time.
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/8080
+          printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          IFS= read -r status <&3
+          [[ "$$status" == "HTTP/1.1 200 "* || "$$status" == "HTTP/1.0 200 "* ]]
+      interval: 10s
+      timeout: 4s
+      start_period: 30s
+      retries: 6
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -81,7 +98,8 @@ services:
       API_BASE_URL: http://api:8080
       MINERAPROOF_ALLOW_LOOPBACK_HTTP: "true"
     ports: ["127.0.0.1:3000:3000"]
-    depends_on: [api]
+    depends_on:
+      api: { condition: service_healthy }
     restart: unless-stopped
 
 volumes:

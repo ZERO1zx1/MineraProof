@@ -39,6 +39,7 @@ pub mod security;
 pub use notifications::run as run_notification_worker;
 
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const DB_READINESS_TIMEOUT: StdDuration = StdDuration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct ApiConfig {
@@ -308,6 +309,7 @@ pub fn app(state: AppState) -> Router {
 
     Router::new()
         .route("/healthz", get(health))
+        .route("/readyz", get(ready))
         .route("/api/v1/auth/bootstrap", post(auth::bootstrap))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/me", get(auth::me))
@@ -482,6 +484,42 @@ async fn rate_limit(State(state): State<AppState>, request: Request<Body>, next:
 
 async fn health() -> Json<Value> {
     Json(json!({"status":"ok","service":"mineraproof-api-gateway"}))
+}
+
+async fn ready(State(state): State<AppState>) -> impl IntoResponse {
+    let (status, mode, database) = match (state.config.demo_mode, &state.pool) {
+        (true, None) => (StatusCode::OK, "synthetic", "not_required"),
+        (true, Some(_)) => (StatusCode::SERVICE_UNAVAILABLE, "synthetic", "unexpected"),
+        (false, None) => (StatusCode::SERVICE_UNAVAILABLE, "production", "unavailable"),
+        (false, Some(pool)) => {
+            // One budget covers both acquiring the connection and the round trip.
+            let result = tokio::time::timeout(
+                DB_READINESS_TIMEOUT,
+                sqlx::query_scalar::<_, i32>("select 1").fetch_one(pool),
+            )
+            .await;
+            if matches!(result, Ok(Ok(1))) {
+                (StatusCode::OK, "production", "ok")
+            } else {
+                (StatusCode::SERVICE_UNAVAILABLE, "production", "unavailable")
+            }
+        }
+    };
+    let readiness = if status.is_success() {
+        "ready"
+    } else {
+        "not_ready"
+    };
+    (
+        status,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "status":readiness,
+            "service":"mineraproof-api-gateway",
+            "mode":mode,
+            "database":database,
+        })),
+    )
 }
 
 async fn public_passport(
@@ -1178,6 +1216,92 @@ mod tests {
     async fn body_json(response: Response) -> Value {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn probe(router: &Router, uri: &str) -> Response {
+        router
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn production_config() -> ApiConfig {
+        ApiConfig {
+            demo_mode: false,
+            ..ApiConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_marks_synthetic_mode_ready_without_database() {
+        let router = app(AppState::new(ApiConfig::default()));
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CACHE_CONTROL],
+            "no-store"
+        );
+        assert_eq!(
+            body_json(response).await,
+            json!({"status":"ready","service":"mineraproof-api-gateway","mode":"synthetic","database":"not_required"}),
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_production_pool_is_not_ready() {
+        let router = app(AppState::new(production_config()));
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_json(response).await["database"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn readiness_fails_closed_but_liveness_survives_a_closed_pool() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://local:local@127.0.0.1/test")
+            .unwrap();
+        pool.close().await;
+        let router = app(AppState::with_postgres(production_config(), pool));
+
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body_json(response).await,
+            json!({"status":"not_ready","service":"mineraproof-api-gateway","mode":"production","database":"unavailable"}),
+        );
+        let response = probe(&router, "/healthz").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(response).await,
+            json!({"status":"ok","service":"mineraproof-api-gateway"})
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires MINERAPROOF_GPS_TEST_DATABASE_URL (disposable PostgreSQL)"]
+    async fn readiness_recovers_when_a_real_postgres_connection_becomes_available() {
+        let url = std::env::var("MINERAPROOF_GPS_TEST_DATABASE_URL").unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let router = app(AppState::with_postgres(production_config(), pool.clone()));
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["database"], "ok");
+
+        // Holding the only slot exercises the HTTP deadline, not SQLx's longer
+        // default pool-acquisition timeout.
+        let held = pool.acquire().await.unwrap();
+        let response = tokio::time::timeout(StdDuration::from_secs(5), probe(&router, "/readyz"))
+            .await
+            .expect("readiness exceeded its short database budget");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_json(response).await["database"], "unavailable");
+        drop(held);
+        assert_eq!(probe(&router, "/readyz").await.status(), StatusCode::OK);
     }
 
     #[tokio::test]
