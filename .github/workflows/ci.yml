@@ -72,6 +72,19 @@ jobs:
         run: flutter test
       - working-directory: mobile
         run: flutter build apk --debug --target-platform android-arm64
+      - name: Scan built Android APK and record SHA-256
+        run: |
+          apk=mobile/build/app/outputs/flutter-apk/app-debug.apk
+          python3 scripts/scan_build_artifacts.py "$apk"
+          (cd "$(dirname "$apk")" && sha256sum app-debug.apk > app-debug.apk.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mineraproof-arm64-debug
+          path: |
+            mobile/build/app/outputs/flutter-apk/app-debug.apk
+            mobile/build/app/outputs/flutter-apk/app-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 3
 
   desktop:
     runs-on: ubuntu-latest
