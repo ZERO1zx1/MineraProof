@@ -28,3 +28,28 @@ flutter build apk --release --target-platform android-arm64 \
 Production release signing is injected by the build environment. The checked-in Android configuration uses the debug keystore only for installable development builds.
 
 Physical-device validation still requires Android 14, an enrolled Class 3 biometric, NFC, camera, and location permission on the target Redmi Note 12 Pro.
+
+
+## Бодит утсанд APK бэлдэх
+
+- CI-ийн `mineraproof-arm64-debug` нь build шалгах APK. Бодит утсанд
+  ажиллуулах APK-д утаснаас хүрдэг HTTPS API хаяг өгнө. Эмуляторын
+  `10.0.2.2` хаяг бодит утсан дээр ажиллахгүй. Апп HTTP зөвшөөрөхгүй.
+- `mobile/` дотроос доорх командыг зөв HTTPS хаягаараа ажиллуул.
+  `adb install` хийхээс өмнө APK-ийн SHA-256-г тэмдэглэ. Android 9
+  (API 28) ба түүнээс дээш.
+
+  ```bash
+  flutter build apk --debug --target-platform android-arm64 \
+    --dart-define=API_BASE_URL=https://api.example.mn
+  ```
+
+- Release APK/AAB нь `ANDROID_RELEASE_STORE_FILE`,
+  `ANDROID_RELEASE_STORE_PASSWORD`, `ANDROID_RELEASE_KEY_ALIAS`,
+  `ANDROID_RELEASE_KEY_PASSWORD` болон ил тод HTTPS origin шаарддаг.
+  Build машинд эзэмшигчийн зөвшөөрсөн гарын үсгийн түлхүүрийг аюулгүй
+  оруулна. Түлхүүрийг чат, Git, APK artifact-д хавсаргахгүй. Debug
+  түлхүүрээр зурсан APK-г release гэж бүү түгээ.
+- [Жолоочийн GPS туршилт](../docs/DRIVER_GPS_MN.md): зөвшөөрөл, төхөөрөмжийн
+  бүртгэл, оноосон ачилт, офлайн дараалал, дахин холболт, Android дэлгэц
+  түгжих, NFC-г тус тус бодит утсаар шалгана.

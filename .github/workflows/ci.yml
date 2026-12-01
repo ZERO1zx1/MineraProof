@@ -85,6 +85,32 @@ jobs:
         run: flutter test
       - working-directory: mobile
         run: flutter build apk --debug --target-platform android-arm64
+      - name: Verify Android release refuses missing signing and accepts explicit configuration
+        working-directory: mobile/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ./gradlew --console=plain :app:validateMineraReleaseConfig > "${RUNNER_TEMP}/minera-signing.log" 2>&1; then
+            echo "Release validation unexpectedly allowed an absent signing key"
+            exit 1
+          fi
+          grep -F "Release signing requires ANDROID_RELEASE_STORE_FILE" "${RUNNER_TEMP}/minera-signing.log"
+          export ANDROID_RELEASE_STORE_FILE="${RUNNER_TEMP}/minera-ci.jks"
+          export ANDROID_RELEASE_STORE_PASSWORD="$(openssl rand -hex 16)"
+          export ANDROID_RELEASE_KEY_PASSWORD="$ANDROID_RELEASE_STORE_PASSWORD"
+          export ANDROID_RELEASE_KEY_ALIAS=mineraproof-ci-only
+          keytool -genkeypair -alias "$ANDROID_RELEASE_KEY_ALIAS" -keyalg RSA -keysize 2048 \
+            -validity 1 -storetype JKS -keystore "$ANDROID_RELEASE_STORE_FILE" \
+            -storepass "$ANDROID_RELEASE_STORE_PASSWORD" -keypass "$ANDROID_RELEASE_KEY_PASSWORD" \
+            -dname CN=Local-CI-Only
+          if ./gradlew --console=plain :app:validateMineraReleaseConfig > "${RUNNER_TEMP}/minera-api-url.log" 2>&1; then
+            echo "Release validation unexpectedly allowed an absent API origin"
+            exit 1
+          fi
+          grep -F "Pass exactly one --dart-define=API_BASE_URL" "${RUNNER_TEMP}/minera-api-url.log"
+          test_define="$(printf '%s' 'API_BASE_URL=https://api.example.test' | base64 -w 0)"
+          ./gradlew --console=plain :app:validateMineraReleaseConfig "-Pdart-defines=$test_define"
+          rm -f "$ANDROID_RELEASE_STORE_FILE"
       - name: Scan built Android APK and record SHA-256
         run: |
           apk=mobile/build/app/outputs/flutter-apk/app-debug.apk

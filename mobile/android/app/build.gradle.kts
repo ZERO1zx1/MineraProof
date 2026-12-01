@@ -1,7 +1,36 @@
+import java.net.URI
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+
+val releaseCredentials = listOf(
+    "ANDROID_RELEASE_STORE_FILE",
+    "ANDROID_RELEASE_STORE_PASSWORD",
+    "ANDROID_RELEASE_KEY_ALIAS",
+    "ANDROID_RELEASE_KEY_PASSWORD",
+).associateWith { providers.environmentVariable(it).orNull }
+val hasReleaseCredentials = releaseCredentials.values.all { !it.isNullOrBlank() }
+
+fun validateReleaseApiOrigin() {
+    val encoded = providers.gradleProperty("dart-defines").orNull.orEmpty()
+    val values = encoded.split(',').filter { it.isNotEmpty() }.map {
+        Base64.getDecoder().decode(it).toString(Charsets.UTF_8)
+    }.filter { it.startsWith("API_BASE_URL=") }
+    check(values.size == 1) { "Pass exactly one --dart-define=API_BASE_URL=https://<api-host>" }
+    val url = URI(values.single().substringAfter('='))
+    val host = url.host?.lowercase()?.trim('[', ']')?.trimEnd('.')
+    check(
+        url.scheme == "https" && !host.isNullOrEmpty() &&
+            url.rawUserInfo == null && url.rawQuery == null && url.rawFragment == null &&
+            url.rawPath in listOf("", "/") && (url.port == -1 || url.port in 1..65535) &&
+            host !in listOf("localhost", "::1", "0.0.0.0", "10.0.2.2") &&
+            !host.endsWith(".localhost") && !host.startsWith("127.")
+    ) { "API_BASE_URL must be a phone-reachable HTTPS origin" }
 }
 
 android {
@@ -28,11 +57,22 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseCredentials) {
+            create("mineraRelease") {
+                storeFile = file(releaseCredentials.getValue("ANDROID_RELEASE_STORE_FILE")!!)
+                storePassword = releaseCredentials.getValue("ANDROID_RELEASE_STORE_PASSWORD")
+                keyAlias = releaseCredentials.getValue("ANDROID_RELEASE_KEY_ALIAS")
+                keyPassword = releaseCredentials.getValue("ANDROID_RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // CI produces an installable test APK. The production keystore is
-            // injected by the release environment and is never committed.
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseCredentials) {
+                signingConfig = signingConfigs.getByName("mineraRelease")
+            }
         }
     }
 }
@@ -47,3 +87,21 @@ flutter {
     source = "../.."
 }
 
+
+
+val validateMineraReleaseConfig by tasks.registering {
+    doLast {
+        check(hasReleaseCredentials) {
+            "Release signing requires ANDROID_RELEASE_STORE_FILE, ANDROID_RELEASE_STORE_PASSWORD, " +
+                "ANDROID_RELEASE_KEY_ALIAS and ANDROID_RELEASE_KEY_PASSWORD. Use a debug build for local testing."
+        }
+        check(file(releaseCredentials.getValue("ANDROID_RELEASE_STORE_FILE")!!).isFile) {
+            "Release keystore file does not exist"
+        }
+        validateReleaseApiOrigin()
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(validateMineraReleaseConfig)
+}

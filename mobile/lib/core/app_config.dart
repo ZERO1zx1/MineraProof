@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 class AppConfig {
   const AppConfig({
     required this.apiBaseUrl,
@@ -10,17 +12,47 @@ class AppConfig {
   factory AppConfig.fromEnvironment() {
     const rawUrl = String.fromEnvironment(
       'API_BASE_URL',
-      defaultValue: 'http://10.0.2.2:8080',
+      defaultValue: 'https://10.0.2.2:8080',
     );
     const publishable = String.fromEnvironment(
       'SUPABASE_PUBLISHABLE_KEY',
       defaultValue: '',
     );
-    final uri = Uri.tryParse(rawUrl);
-    if (uri == null || !uri.hasScheme) {
-      throw StateError('API_BASE_URL must be an absolute URL');
+    return AppConfig(
+      apiBaseUrl: parseApiOrigin(
+        rawUrl,
+        allowEmulator: kDebugMode || kProfileMode,
+      ),
+      supabasePublishableKey: publishable,
+    );
+  }
+
+  /// API endpoints are absolute paths. A base path would silently be discarded.
+  static Uri parseApiOrigin(String value, {bool allowEmulator = false}) {
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !(uri.path.isEmpty || uri.path == '/')) {
+      throw const FormatException('API_BASE_URL must be an HTTPS origin');
     }
-    return AppConfig(apiBaseUrl: uri, supabasePublishableKey: publishable);
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+    final loopback =
+        host == 'localhost' ||
+        host.endsWith('.localhost') ||
+        host == '::1' ||
+        host == '0.0.0.0' ||
+        host.startsWith('127.') ||
+        host == '10.0.2.2';
+    if (!allowEmulator && loopback) {
+      throw const FormatException('Release requires a phone-reachable API');
+    }
+    return uri;
   }
 }
 
