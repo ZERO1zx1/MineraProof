@@ -116,6 +116,58 @@ pub(crate) async fn public_passport(
     Ok(PublicPassportDto::from(&lot))
 }
 
+/// Public, previously issued PDF commitments only. Never include drafts,
+/// download URLs, signer identities, device coordinates or commercial fields.
+pub(crate) async fn public_pdf_revisions(pool: &PgPool, code: &str) -> Result<Value, ApiError> {
+    let rows = sqlx::query(
+        r#"with lot as (
+                select id,lot_code,status,effective_revision
+                from public.lots where lot_code=$1 or mv_license=$1
+                order by (lot_code=$1) desc,created_at desc,id limit 1
+            )
+            select lot.lot_code, evidence.rev_num, evidence.sha256, evidence.public_state
+            from lot
+            left join lateral (
+                select r.rev_num,r.lab_pdf_sha256::text as sha256,
+                       case
+                         when r.state='REVOKED' or (lot.status='VOIDED' and r.rev_num=lot.effective_revision)
+                           then 'VOID'
+                         when r.state='SUPERSEDED' or (r.state='ANCHORED_EFFECTIVE' and r.rev_num<lot.effective_revision)
+                           then 'SUPERSEDED'
+                         when lot.status<>'DISPUTED' and r.rev_num=lot.effective_revision
+                              and r.state='ANCHORED_EFFECTIVE' then 'VERIFIED'
+                         else 'NOT_CURRENT'
+                       end as public_state
+                from public.lot_revisions r
+                where r.lot_id=lot.id and r.lab_pdf_sha256 is not null
+                   and r.state in ('ANCHORED_EFFECTIVE','SUPERSEDED','REVOKED')
+                order by (r.rev_num=lot.effective_revision) desc, r.rev_num desc
+                limit 101
+            ) evidence on true
+            order by (evidence.rev_num=lot.effective_revision) desc nulls last,evidence.rev_num desc"#,
+    )
+    .bind(code)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let first = rows
+        .first()
+        .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
+    let lot_code: String = first.try_get("lot_code").map_err(ApiError::internal)?;
+    let mut items = Vec::new();
+    for row in rows.iter().take(100) {
+        let revision: Option<i32> = row.try_get("rev_num").map_err(ApiError::internal)?;
+        if let Some(revision) = revision {
+            items.push(json!({
+                "revision": revision,
+                "sha256": row.try_get::<String,_>("sha256").map_err(ApiError::internal)?,
+                "state": row.try_get::<String,_>("public_state").map_err(ApiError::internal)?,
+            }));
+        }
+    }
+    Ok(json!({"lotCode":lot_code,"items":items,"truncated":rows.len()>100}))
+}
+
 pub(crate) async fn get_lot(
     pool: &PgPool,
     id: Uuid,
@@ -162,7 +214,7 @@ pub(crate) async fn assert_lot_access(
                or ($2 in ('ENERGY_PROVIDER','LAB_AUDITOR') and exists(
                     select 1 from public.contract_milestones m
                     where m.lot_id=l.id and m.assigned_role::text=$2
-                      and (m.assigned_user_id is null or m.assigned_user_id=$4)
+                      and m.assigned_user_id=$4
                ))
              )
            )"#,
@@ -194,7 +246,7 @@ pub(crate) async fn assert_milestone_assignment(
              join public.lot_contracts c on c.id=m.contract_id
              where m.lot_id=$1 and m.milestone_code=$2
                and m.assigned_role::text=$3
-               and (m.assigned_user_id is null or m.assigned_user_id=$4)
+               and m.assigned_user_id=$4
                and c.status='ACTIVE'
            )"#,
     )
@@ -1159,7 +1211,7 @@ pub(crate) async fn enqueue_escalation(
                or (r.role in ('ENERGY_PROVIDER','LAB_AUDITOR','DRIVER') and exists(
                     select 1 from public.contract_milestones m
                     where m.lot_id=l.id and m.assigned_role=r.role
-                      and (m.assigned_user_id is null or m.assigned_user_id=u.id)
+                      and m.assigned_user_id=u.id
                ))
              )"#,
     )

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
+import { DriverTrack } from "@/components/driver-track";
 import { AssayWorkbench } from "@/components/assay-workbench";
 import { SignerSetup } from "@/components/signer-setup";
 import { signPayload } from "@/lib/browser-signer";
@@ -178,6 +179,9 @@ export function RolePortal({ role }: { role: Role }) {
           </button>
         </div>
       </section>
+      {!!lotId && (role === "MINE_OPERATOR" || role === "DRIVER") && (
+        <DriverTrack key={lotId} lotId={lotId} />
+      )}
       <div className="data-grid" style={{ marginTop: 20 }}>
         {role === "MINE_OPERATOR" && (
           <MineWorkbench
@@ -441,6 +445,19 @@ function MineWorkbench({
       }),
     );
   }
+  async function assignEvidence(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const payload = {
+      lot_id: lotId,
+      milestone_code: String(form.get("milestone_code")),
+      assigned_user_id: String(form.get("assignee_id")).trim(),
+    };
+    return run(`lots/${lotId}/assign-evidence`, jsonRequest({
+      ...payload,
+      assign_sig: await signPayload(payload),
+    }));
+  }
   return (
     <>
       <Card title="Шинэ багц">
@@ -501,6 +518,17 @@ function MineWorkbench({
           <button className="button primary" disabled={!lotId || busy}>
             Гарын үсэг зурж гэрээ үүсгэх
           </button>
+        </form>
+      </Card>
+      <Card title="Нотлох баримт хариуцах хүн">
+        <form className="form-stack" onSubmit={assignEvidence}>
+          <label htmlFor="milestone-code">Баримтын төрөл</label>
+          <select id="milestone-code" name="milestone_code">
+            <option value="ASSAY_SIGNED">Лабораторийн тайлан</option>
+            <option value="IREC_ATTACHED">Эрчим хүчний баталгаа</option>
+          </select>
+          <Field name="assignee_id" label="Хэрэглэгчийн UUID (админаас авна)" />
+          <button className="button primary" disabled={!lotId || busy}>Гарын үсэг зурж оноох</button>
         </form>
       </Card>
       <Card title="Жолооч оноох">

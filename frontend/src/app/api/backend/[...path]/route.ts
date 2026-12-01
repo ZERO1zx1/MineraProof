@@ -11,7 +11,7 @@ import {
 
 const ALLOWED = [
   /^lots$/,
-  /^lots\/[0-9a-f-]{36}(?:\/(?:contract(?:\/buyer-sign)?|assign-driver|energy|assay-parse|assay-sign|export-gate|gps|messages|compliance-question))?$/,
+  /^lots\/[0-9a-f-]{36}(?:\/(?:contract(?:\/buyer-sign)?|assign-driver|assign-evidence|energy|assay-parse|assay-sign|export-gate|gps|messages|compliance-question))?$/,
   /^sync\/(?:push|pull)$/,
   /^audit\/(?:logs|verify|export\/[0-9a-f-]{36})$/,
   /^admin\/(?:organizations|users)$/,

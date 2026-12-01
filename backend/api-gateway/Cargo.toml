@@ -20,7 +20,7 @@ mineraproof-messenger-service = { path = "../messenger-service" }
 rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2.workspace = true
 sqlx.workspace = true
 subtle.workspace = true

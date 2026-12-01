@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 
-use super::{ALL_ROLES, ApiError, AppState, UserRole, auth, authorize, postgres};
+use super::{ALL_ROLES, ApiError, AppState, AuthContext, UserRole, auth, authorize, postgres};
 
 const MAX_PDF_BYTES: usize = 50 * 1024 * 1024;
 
@@ -779,9 +779,99 @@ pub(crate) async fn compliance_question(
     Ok(Json(body))
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct AssignEvidenceRequest {
+    milestone_code: String,
+    assigned_user_id: Uuid,
+    assign_sig: String,
+}
+
+pub(crate) async fn assign_evidence(
+    State(state): State<AppState>,
+    Path(lot_id): Path<Uuid>,
+    headers: HeaderMap,
+    Json(request): Json<AssignEvidenceRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let auth = authorize(&headers, &state, &[UserRole::MineOperator])?;
+    let pool = require_pool(&state)?;
+    let owner = postgres::parse_uuid(&auth.org_id, "INVALID_ORG")?;
+    let actor = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
+    let role = match request.milestone_code.as_str() {
+        "ASSAY_SIGNED" => "LAB_AUDITOR",
+        "IREC_ATTACHED" => "ENERGY_PROVIDER",
+        _ => return Err(ApiError::unprocessable("INVALID_EVIDENCE_MILESTONE")),
+    };
+    let payload = json!({"lot_id":lot_id,"milestone_code":request.milestone_code,
+                         "assigned_user_id":request.assigned_user_id});
+    postgres::verify_actor_signature(pool, &auth, &payload, &request.assign_sig).await?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let milestone = sqlx::query(
+        r#"select m.id,m.status from public.contract_milestones m
+           join public.lot_contracts c on c.id=m.contract_id
+           join public.lots l on l.id=m.lot_id
+           where m.lot_id=$1 and m.milestone_code=$2 and l.org_id=$3
+               and c.status in ('DRAFT','ACTIVE') for update of m"#,
+    )
+    .bind(lot_id)
+    .bind(&request.milestone_code)
+    .bind(owner)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::forbidden("MILESTONE_NOT_OWNED"))?;
+    if milestone
+        .try_get::<String, _>("status")
+        .map_err(ApiError::internal)?
+        == "COMPLETED"
+    {
+        return Err(ApiError::conflict("MILESTONE_ALREADY_COMPLETED"));
+    }
+    let eligible: bool = sqlx::query_scalar(
+        r#"select exists (select 1 from public.users u join public.user_roles r on r.user_id=u.id
+           where u.id=$1 and u.is_active and r.role::text=$2)"#,
+    )
+    .bind(request.assigned_user_id)
+    .bind(role)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    if !eligible {
+        return Err(ApiError::unprocessable("INVALID_EVIDENCE_ASSIGNEE"));
+    }
+    let id: Uuid = milestone.try_get("id").map_err(ApiError::internal)?;
+    sqlx::query("update public.contract_milestones set assigned_user_id=$2 where id=$1")
+        .bind(id)
+        .bind(request.assigned_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let hash = sha256_hex(&canonicalize(&payload).map_err(ApiError::internal)?);
+    postgres::append_audit(
+        &mut tx,
+        actor,
+        auth.role,
+        "EVIDENCE_ASSIGNEE_SET",
+        Some(lot_id),
+        None,
+        "WEB_PORTAL",
+        &hash,
+        true,
+    )
+    .await?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(payload))
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct AssayParseQuery {
+    #[serde(default)]
+    manual: bool,
+}
+
 pub(crate) async fn assay_parse(
     State(state): State<AppState>,
     Path(lot_id): Path<Uuid>,
+    Query(query): Query<AssayParseQuery>,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
@@ -855,57 +945,61 @@ pub(crate) async fn assay_parse(
     if parser_body.get("sha256").and_then(Value::as_str) != Some(pdf_sha256.as_str()) {
         return Err(ApiError::unprocessable("PDF_VALIDATION_HASH_MISMATCH"));
     }
-    let ai_url = state.config.ai_assistant_url.as_deref().ok_or_else(|| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "AI_NOT_CONFIGURED",
-            Value::Null,
-        )
-    })?;
-    let part = reqwest::multipart::Part::bytes(pdf.to_vec())
-        .file_name("assay.pdf")
-        .mime_str("application/pdf")
-        .map_err(ApiError::internal)?;
-    let ai_response = reqwest::Client::new()
-        .post(format!(
-            "{}/internal/extract-assay",
-            ai_url.trim_end_matches('/')
-        ))
-        .multipart(reqwest::multipart::Form::new().part("file", part))
-        .timeout(std::time::Duration::from_secs(65))
-        .send()
-        .await
-        .map_err(|_| {
+    let (extracted_fields, box_2d) = if query.manual {
+        (Vec::new(), Vec::new())
+    } else {
+        let ai_url = state.config.ai_assistant_url.as_deref().ok_or_else(|| {
             ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "AI_EXTRACTION_UNAVAILABLE",
+                "AI_NOT_CONFIGURED",
                 Value::Null,
             )
         })?;
-    if !ai_response.status().is_success() {
-        return Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "AI_EXTRACTION_UNAVAILABLE",
-            json!({"upstream_status":ai_response.status().as_u16()}),
-        ));
-    }
-    let ai_body: Value = ai_response
-        .json()
-        .await
-        .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "INVALID_AI_RESPONSE", Value::Null))?;
-    if ai_body.get("pdf_sha256").and_then(Value::as_str) != Some(pdf_sha256.as_str()) {
-        return Err(ApiError::unprocessable("AI_PDF_HASH_MISMATCH"));
-    }
-    let extracted_fields = ai_body
-        .get("extracted_fields")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| ApiError::unprocessable("INVALID_AI_RESPONSE"))?;
-    let box_2d = ai_body
-        .get("box_2d")
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| ApiError::unprocessable("INVALID_AI_RESPONSE"))?;
+        let part = reqwest::multipart::Part::bytes(pdf.to_vec())
+            .file_name("assay.pdf")
+            .mime_str("application/pdf")
+            .map_err(ApiError::internal)?;
+        let ai_response = reqwest::Client::new()
+            .post(format!(
+                "{}/internal/extract-assay",
+                ai_url.trim_end_matches('/')
+            ))
+            .multipart(reqwest::multipart::Form::new().part("file", part))
+            .timeout(std::time::Duration::from_secs(65))
+            .send()
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "AI_EXTRACTION_UNAVAILABLE",
+                    Value::Null,
+                )
+            })?;
+        if !ai_response.status().is_success() {
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "AI_EXTRACTION_UNAVAILABLE",
+                json!({"upstream_status":ai_response.status().as_u16()}),
+            ));
+        }
+        let ai_body: Value = ai_response.json().await.map_err(|_| {
+            ApiError::new(StatusCode::BAD_GATEWAY, "INVALID_AI_RESPONSE", Value::Null)
+        })?;
+        if ai_body.get("pdf_sha256").and_then(Value::as_str) != Some(pdf_sha256.as_str()) {
+            return Err(ApiError::unprocessable("AI_PDF_HASH_MISMATCH"));
+        }
+        let extracted_fields = ai_body
+            .get("extracted_fields")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| ApiError::unprocessable("INVALID_AI_RESPONSE"))?;
+        let box_2d = ai_body
+            .get("box_2d")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| ApiError::unprocessable("INVALID_AI_RESPONSE"))?;
+        (extracted_fields, box_2d)
+    };
     let approved = json!({"extracted_fields":extracted_fields,"box_2d":box_2d});
     let approved_json_sha256 = sha256_hex(&canonicalize(&approved).map_err(ApiError::internal)?);
     let draft_id = Uuid::new_v4();
@@ -930,6 +1024,7 @@ pub(crate) async fn assay_parse(
         "approved_json_sha256":approved_json_sha256,
         "extracted_fields":extracted_fields,
         "box_2d":box_2d,
+        "manual":query.manual,
     })))
 }
 
@@ -979,7 +1074,7 @@ pub(crate) async fn assay_sign(
     let fields = request
         .approved_fields
         .as_array()
-        .filter(|items| items.len() <= 500)
+        .filter(|items| !items.is_empty() && items.len() <= 500)
         .ok_or_else(|| ApiError::unprocessable("INVALID_APPROVED_FIELDS"))?;
     let boxes = request
         .box_2d
@@ -1225,7 +1320,7 @@ pub(crate) async fn sync_pull(
                or ($2 in ('ENERGY_PROVIDER','LAB_AUDITOR') and exists(
                     select 1 from public.contract_milestones m
                     where m.lot_id=l.id and m.assigned_role::text=$2
-                      and (m.assigned_user_id is null or m.assigned_user_id=$3)
+                      and m.assigned_user_id=$3
                )))
            order by a.seq limit $5"#,
     )
@@ -1470,13 +1565,99 @@ pub(crate) async fn get_messages(
     Ok(Json(json!({"items":items})))
 }
 
+// Preserve the exact timestamp text in the signed payload; parse separately
+// for validation and storage rather than letting Chrono reserialize it.
+fn parse_gps_time(
+    value: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<chrono::DateTime<chrono::Utc>, ApiError> {
+    let recorded = chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .filter(|_| value.len() <= 32 && value.ends_with('Z'))
+        .map(|date| date.with_timezone(&chrono::Utc))
+        .ok_or_else(|| ApiError::unprocessable("INVALID_GPS_CHECKPOINT"))?;
+    if recorded < now - chrono::Duration::days(14) || recorded > now + chrono::Duration::minutes(5)
+    {
+        return Err(ApiError::unprocessable("INVALID_GPS_CHECKPOINT"));
+    }
+    Ok(recorded)
+}
+
+async fn lock_gps_lot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    lot_id: Uuid,
+) -> Result<PgRow, ApiError> {
+    sqlx::query(
+        "select driver_user_id,org_id,concession_geojson from public.lots where id=$1 for share",
+    )
+    .bind(lot_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))
+}
+
+fn check_gps_lot_access(row: &PgRow, auth: &AuthContext, actor_id: Uuid) -> Result<(), ApiError> {
+    let assigned: Option<Uuid> = row.try_get("driver_user_id").map_err(ApiError::internal)?;
+    let lot_org: Uuid = row.try_get("org_id").map_err(ApiError::internal)?;
+    if auth.role == UserRole::Driver && assigned != Some(actor_id) {
+        return Err(ApiError::forbidden("LOT_NOT_ASSIGNED"));
+    }
+    if auth.role == UserRole::MineOperator
+        && postgres::parse_uuid(&auth.org_id, "INVALID_ORG")? != lot_org
+    {
+        return Err(ApiError::forbidden("LOT_NOT_OWNED"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn list_gps_checkpoints(
+    State(state): State<AppState>,
+    Path(lot_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let auth = authorize(
+        &headers,
+        &state,
+        &[UserRole::MineOperator, UserRole::Driver],
+    )?;
+    let actor_id = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
+    let pool = require_pool(&state)?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let row = lock_gps_lot(&mut tx, lot_id).await?;
+    check_gps_lot_access(&row, &auth, actor_id)?;
+    let filter_driver = (auth.role == UserRole::Driver).then_some(actor_id);
+    let rows = sqlx::query(
+        r#"select id,lat,lon,accuracy_m,recorded_at_utc
+           from public.gps_checkpoints
+           where lot_id=$1 and ($2::uuid is null or driver_user_id=$2)
+           order by recorded_at_utc desc,id desc limit 501"#,
+    )
+    .bind(lot_id)
+    .bind(filter_driver)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?;
+    let items = rows.iter().take(500).rev().map(|row| {
+        Ok(json!({
+            "id":row.try_get::<Uuid,_>("id").map_err(ApiError::internal)?,
+            "lat":row.try_get::<f64,_>("lat").map_err(ApiError::internal)?,
+            "lon":row.try_get::<f64,_>("lon").map_err(ApiError::internal)?,
+            "accuracy_m":row.try_get::<f64,_>("accuracy_m").map_err(ApiError::internal)?,
+            "recorded_at_utc":row.try_get::<chrono::DateTime<chrono::Utc>,_>("recorded_at_utc").map_err(ApiError::internal)?,
+        }))
+    }).collect::<Result<Vec<_>, ApiError>>()?;
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(Json(json!({"items":items,"truncated":rows.len()>500})))
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct GpsRequest {
     device_id: Uuid,
     lat: f64,
     lon: f64,
-    accuracy_m: f32,
-    recorded_at_utc: chrono::DateTime<chrono::Utc>,
+    accuracy_m: f64,
+    recorded_at_utc: String,
     device_sig: String,
 }
 
@@ -1491,36 +1672,16 @@ pub(crate) async fn gps_checkpoint(
         &state,
         &[UserRole::MineOperator, UserRole::Driver],
     )?;
+    let recorded_at = parse_gps_time(&request.recorded_at_utc, chrono::Utc::now())?;
     if !(-90.0..=90.0).contains(&request.lat)
         || !(-180.0..=180.0).contains(&request.lon)
         || !request.accuracy_m.is_finite()
-        || request.accuracy_m < 0.0
-        || (chrono::Utc::now() - request.recorded_at_utc)
-            .num_hours()
-            .unsigned_abs()
-            > 24
+        || !(0.0..=100_000.0).contains(&request.accuracy_m)
     {
         return Err(ApiError::unprocessable("INVALID_GPS_CHECKPOINT"));
     }
     let pool = require_pool(&state)?;
     let actor_id = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
-    let row =
-        sqlx::query("select driver_user_id,org_id,concession_geojson from public.lots where id=$1")
-            .bind(lot_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
-    let assigned: Option<Uuid> = row.try_get("driver_user_id").map_err(ApiError::internal)?;
-    let lot_org: Uuid = row.try_get("org_id").map_err(ApiError::internal)?;
-    if auth.role == UserRole::Driver && assigned != Some(actor_id) {
-        return Err(ApiError::forbidden("LOT_NOT_ASSIGNED"));
-    }
-    if auth.role == UserRole::MineOperator
-        && postgres::parse_uuid(&auth.org_id, "INVALID_ORG")? != lot_org
-    {
-        return Err(ApiError::forbidden("LOT_NOT_OWNED"));
-    }
     let payload = json!({
         "lot_id":lot_id,
         "device_id":request.device_id,
@@ -1537,16 +1698,22 @@ pub(crate) async fn gps_checkpoint(
         &request.device_sig,
     )
     .await?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let row = lock_gps_lot(&mut tx, lot_id).await?;
+    check_gps_lot_access(&row, &auth, actor_id)?;
     let concession: Value = row
         .try_get("concession_geojson")
         .map_err(ApiError::internal)?;
     let inside_corridor = point_in_geojson_polygon(request.lon, request.lat, &concession);
     let checkpoint_id = Uuid::new_v4();
-    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
-    sqlx::query(
+    let payload_hash = sha256_hex(&canonicalize(&payload).map_err(ApiError::internal)?);
+    let inserted = sqlx::query_scalar::<_, Uuid>(
         r#"insert into public.gps_checkpoints
-           (id,lot_id,driver_user_id,lat,lon,accuracy_m,recorded_at_utc,inside_corridor,device_sig)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
+           (id,lot_id,driver_user_id,lat,lon,accuracy_m,recorded_at_utc,inside_corridor,device_sig,payload_sha256)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+           on conflict (lot_id,driver_user_id,payload_sha256)
+               where payload_sha256 is not null do nothing
+           returning id"#,
     )
     .bind(checkpoint_id)
     .bind(lot_id)
@@ -1554,12 +1721,33 @@ pub(crate) async fn gps_checkpoint(
     .bind(request.lat)
     .bind(request.lon)
     .bind(request.accuracy_m)
-    .bind(request.recorded_at_utc)
+    .bind(recorded_at)
     .bind(inside_corridor)
     .bind(&request.device_sig)
-    .execute(&mut *tx)
+    .bind(&payload_hash)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
+    if inserted.is_none() {
+        let previous = sqlx::query(
+            "select id, inside_corridor from public.gps_checkpoints where lot_id=$1 and driver_user_id=$2 and payload_sha256=$3",
+        )
+        .bind(lot_id)
+        .bind(actor_id)
+        .bind(&payload_hash)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+        let previous_id: Uuid = previous.try_get("id").map_err(ApiError::internal)?;
+        let previous_inside: Option<bool> = previous
+            .try_get("inside_corridor")
+            .map_err(ApiError::internal)?;
+        tx.commit().await.map_err(ApiError::internal)?;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({"checkpoint_id":previous_id,"inside_corridor":previous_inside})),
+        ));
+    }
     if inside_corridor {
         sqlx::query(
             r#"update public.contract_milestones set status='COMPLETED',completed_at_utc=now(),evidence_sig_hash=$2
@@ -1571,7 +1759,6 @@ pub(crate) async fn gps_checkpoint(
         .await
         .map_err(ApiError::internal)?;
     }
-    let payload_hash = sha256_hex(&canonicalize(&payload).map_err(ApiError::internal)?);
     postgres::append_audit(
         &mut tx,
         actor_id,

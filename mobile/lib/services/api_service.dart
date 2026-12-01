@@ -1,6 +1,8 @@
 import 'dart:convert';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+
 import '../core/app_config.dart';
 import 'nfc_service.dart';
 
@@ -140,13 +142,15 @@ class ApiService {
   }
 
   Future<String> ensureAccessToken(String bearerToken) async {
-    final response = await _client.get(
-      config.apiBaseUrl.resolve('/api/v1/auth/me'),
-      headers: {
-        'authorization': 'Bearer $bearerToken',
-        'accept': 'application/json',
-      },
-    );
+    final response = await _client
+        .get(
+          config.apiBaseUrl.resolve('/api/v1/auth/me'),
+          headers: {
+            'authorization': 'Bearer $bearerToken',
+            'accept': 'application/json',
+          },
+        )
+        .timeout(const Duration(seconds: 12));
     if (response.statusCode != 401) return bearerToken;
     return await _refreshAccessToken() ?? bearerToken;
   }
@@ -218,14 +222,24 @@ class ApiService {
     return body;
   }
 
-  Future<String?> _refreshAccessToken() async {
+  Future<String?>? _refreshInProgress;
+
+  Future<String?> _refreshAccessToken() {
+    return _refreshInProgress ??= _doRefreshAccessToken().whenComplete(() {
+      _refreshInProgress = null;
+    });
+  }
+
+  Future<String?> _doRefreshAccessToken() async {
     final refresh = await _storage.read(key: 'mp_refresh_token');
     if (refresh == null) return null;
-    final response = await _client.post(
-      config.apiBaseUrl.resolve('/api/v1/auth/refresh'),
-      headers: {'content-type': 'application/json'},
-      body: jsonEncode({'refresh_token': refresh}),
-    );
+    final response = await _client
+        .post(
+          config.apiBaseUrl.resolve('/api/v1/auth/refresh'),
+          headers: {'content-type': 'application/json'},
+          body: jsonEncode({'refresh_token': refresh}),
+        )
+        .timeout(const Duration(seconds: 12));
     if (response.statusCode < 200 || response.statusCode >= 300) return null;
     final body = jsonDecode(response.body) as Map<String, dynamic>;
     final access = body['access_token'] as String?;

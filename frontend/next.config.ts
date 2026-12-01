@@ -16,6 +16,8 @@ const nextConfig: NextConfig = {
     if (localHttp || api.protocol === "https:") {
       connectSources.push(`${localHttp ? "ws" : "wss"}://${api.host}`);
     }
+    const tileOrigin = process.env.NEXT_PUBLIC_MAPTILER_KEY ? " https://api.maptiler.com" : "";
+    if (tileOrigin) connectSources.push(tileOrigin.trim());
     const csp = [
       "default-src 'self'",
       "base-uri 'self'",
@@ -24,8 +26,8 @@ const nextConfig: NextConfig = {
       "form-action 'self'",
       "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
       "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob:",
-      "font-src 'self' data:",
+      `img-src 'self' data: blob:${tileOrigin}`,
+      `font-src 'self' data:${tileOrigin}`,
       `connect-src ${connectSources.join(" ")}`,
       "frame-src https://challenges.cloudflare.com",
       "worker-src 'self' blob:",

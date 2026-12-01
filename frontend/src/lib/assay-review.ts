@@ -38,7 +38,7 @@ export function readAssayDraft(value: unknown) {
     typeof draft.pdf_sha256 !== "string" ||
     !/^[a-f0-9]{64}$/.test(draft.pdf_sha256) ||
     !Array.isArray(draft.extracted_fields) ||
-    draft.extracted_fields.length === 0 ||
+    (draft.extracted_fields.length === 0 && draft.manual !== true) ||
     draft.extracted_fields.length > 500
   ) return null;
   const fields: AssayField[] = [];
@@ -61,7 +61,20 @@ export function readAssayDraft(value: unknown) {
       warning_reason: typeof field.warning_reason === "string" ? field.warning_reason : null,
     });
   }
-  return { id: draft.draft_id, pdfHash: draft.pdf_sha256, fields };
+  if (draft.manual === true) {
+    if (fields.length) return null;
+    const names = [
+      ["sample_id", "Дээжийн дугаар", null],
+      ["report_id", "Тайлангийн дугаар", null],
+      ["supersedes_report_id", "Орлуулсан өмнөх тайлангийн дугаар (байвал)", null],
+      ["cu_grade_pct", "Зэсийн агууламж", "%"],
+    ] as const;
+    for (const [key, label, unit] of names) fields.push({
+      key, label, value: null, unit, page_number: 1, box_2d: null,
+      status: "OK", warning_reason: null,
+    });
+  }
+  return { id: draft.draft_id, pdfHash: draft.pdf_sha256, fields, manual: draft.manual === true };
 }
 
 export function editAssayField(field: AssayField, name: "value" | "unit", text: string): AssayField {
@@ -77,4 +90,15 @@ export function approvedAssay(fields: AssayField[]) {
       box_2d ? [{ key, page_number, box_2d }] : [],
     ),
   };
+}
+
+export function manualAssayReady(fields: AssayField[]) {
+  const items = new Map(fields.map((field) => [field.key, field.value?.trim() ?? ""]));
+  const sample = items.get("sample_id") ?? "";
+  const report = items.get("report_id") ?? "";
+  const prior = items.get("supersedes_report_id") ?? "";
+  const grade = items.get("cu_grade_pct") ?? "";
+  return !!sample && !!report && sample.length <= 80 && report.length <= 80 &&
+    prior.length <= 80 && report !== prior &&
+    /^(?:[0-9]{1,2}|100)(?:\.[0-9]{1,4})?$/.test(grade) && Number(grade) <= 100;
 }

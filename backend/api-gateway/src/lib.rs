@@ -296,6 +296,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/v1/public/passport/{lot_code}", get(public_passport))
         .route(
+            "/api/v1/public/passport/{lot_code}/pdf-revisions",
+            get(public_pdf_revisions),
+        )
+        .route(
             "/api/v1/public/qr-trust/{lot_code}/{revision}",
             get(domain::qr_trust),
         )
@@ -344,6 +348,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/v1/lots/{id}/energy", post(domain::attach_energy))
         .route(
+            "/api/v1/lots/{id}/assign-evidence",
+            post(domain::assign_evidence),
+        )
+        .route(
             "/api/v1/lots/{id}/assign-driver",
             post(domain::assign_driver),
         )
@@ -353,7 +361,10 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/v1/lots/{id}/assay-sign", post(domain::assay_sign))
         .route("/api/v1/lots/{id}/export-gate", post(domain::export_gate))
-        .route("/api/v1/lots/{id}/gps", post(domain::gps_checkpoint))
+        .route(
+            "/api/v1/lots/{id}/gps",
+            get(domain::list_gps_checkpoints).post(domain::gps_checkpoint),
+        )
         .route(
             "/api/v1/lots/{id}/messages",
             post(domain::post_message).get(domain::get_messages),
@@ -496,6 +507,37 @@ async fn public_passport(
     Ok(Json(PublicPassportDto::from(lot)))
 }
 
+async fn public_pdf_revisions(
+    State(state): State<AppState>,
+    Path(lot_code): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if lot_code.is_empty() || lot_code.len() > 64 {
+        return Err(ApiError::bad_request("INVALID_LOT_CODE"));
+    }
+    if let Some(pool) = &state.pool {
+        return Ok(Json(postgres::public_pdf_revisions(pool, &lot_code).await?));
+    }
+    let store = state.store.read().await;
+    let lot = store
+        .lot_codes
+        .get(&lot_code)
+        .and_then(|id| store.lots.get(id))
+        .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
+    let items: Vec<_> = lot
+        .lab_pdf_sha256
+        .as_ref()
+        .filter(|_| lot.status == "ANCHORED_EFFECTIVE" || lot.status == "VOIDED")
+        .map(|hash| {
+            json!({"revision":lot.effective_revision,"sha256":hash,
+            "state": if lot.status == "VOIDED" { "VOID" } else { "VERIFIED" }})
+        })
+        .into_iter()
+        .collect();
+    Ok(Json(
+        json!({"lotCode":lot.lot_code,"items":items,"truncated":false}),
+    ))
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct SunQuery {
     sun_uid: Option<String>,
@@ -625,7 +667,7 @@ async fn list_lots(
                   or ($1='CUSTOMS_BUYER' and c.buyer_org_id=$2)
                   or ($1 in ('ENERGY_PROVIDER','LAB_AUDITOR')
                       and m.assigned_role::text=$1
-                      and (m.assigned_user_id is null or m.assigned_user_id=$3))
+                      and m.assigned_user_id=$3)
                order by l.created_at desc,l.id
                limit 500"#,
         )

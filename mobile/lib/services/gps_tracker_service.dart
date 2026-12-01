@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/app_database.dart';
 import 'device_signer.dart';
+import 'gps_payload.dart';
 
 final class GpsTrackerService {
   GpsTrackerService(this.database, this.signer);
@@ -15,10 +16,16 @@ final class GpsTrackerService {
   StreamSubscription<Position>? _subscription;
   TrackingSignerSession? _signingSession;
   Object? lastError;
+  Future<void> _pendingRecord = Future.value();
 
   bool get isTracking => _subscription != null;
 
-  Future<void> start({required String lotId, required String deviceId}) async {
+  Future<void> start({
+    required String lotId,
+    required String deviceId,
+    required String userId,
+    required void Function() onQueued,
+  }) async {
     if (_subscription != null) {
       throw StateError('GPS_ALREADY_TRACKING');
     }
@@ -49,29 +56,41 @@ final class GpsTrackerService {
               setOngoing: true,
             ),
           ),
-        ).listen(
-          (position) => unawaited(_record(position, lotId, deviceId)),
-          onError: (Object error) => lastError = error,
-        );
+        ).listen((position) {
+          _pendingRecord = _pendingRecord.then((_) async {
+            try {
+              await _record(position, lotId, deviceId, userId);
+              onQueued();
+            } on Object catch (error) {
+              lastError = error;
+            }
+          });
+        }, onError: (Object error) => lastError = error);
   }
 
   Future<void> stop() async {
     await _subscription?.cancel();
     _subscription = null;
+    await _pendingRecord;
     _signingSession?.close();
     _signingSession = null;
   }
 
-  Future<void> _record(Position position, String lotId, String deviceId) async {
-    final recordedAt = position.timestamp.toUtc();
-    final payload = <String, dynamic>{
-      'lot_id': lotId,
-      'device_id': deviceId,
-      'lat': position.latitude,
-      'lon': position.longitude,
-      'accuracy_m': position.accuracy,
-      'recorded_at_utc': recordedAt.toIso8601String(),
-    };
+  Future<void> _record(
+    Position position,
+    String lotId,
+    String deviceId,
+    String userId,
+  ) async {
+    final recordedAt = gpsRecordedAt(position.timestamp);
+    final payload = gpsPayload(
+      lotId: lotId,
+      deviceId: deviceId,
+      lat: position.latitude,
+      lon: position.longitude,
+      accuracyM: position.accuracy,
+      recordedAtUtc: recordedAt,
+    );
     final session = _signingSession;
     if (session == null) throw StateError('TRACKING_SIGNER_NOT_OPEN');
     final signature = await session.signPassportPayload(payload);
@@ -81,6 +100,8 @@ final class GpsTrackerService {
           GpsCheckpointsCompanion.insert(
             id: const Uuid().v7(),
             lotId: lotId,
+            userId: Value(userId),
+            deviceId: Value(deviceId),
             lat: position.latitude,
             lon: position.longitude,
             accuracyM: position.accuracy,

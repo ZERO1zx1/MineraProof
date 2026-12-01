@@ -2,7 +2,7 @@
 
 import { type FormEvent, useCallback, useState } from "react";
 import { AssayPdfPreview } from "@/components/assay-pdf-preview";
-import { approvedAssay, editAssayField, readAssayDraft } from "@/lib/assay-review";
+import { approvedAssay, editAssayField, manualAssayReady, readAssayDraft } from "@/lib/assay-review";
 import { signPayload } from "@/lib/browser-signer";
 import { canonicalBytes, sha256, toHex } from "@/lib/crypto-jcs";
 
@@ -17,6 +17,7 @@ export function AssayWorkbench({
   run: (path: string, init?: RequestInit) => Promise<unknown>;
 }) {
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [manualMode, setManualMode] = useState(true);
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<number | null>(null);
   const [confirmed, setConfirmed] = useState(false);
@@ -42,13 +43,14 @@ export function AssayWorkbench({
     resetDraft();
     const form = new FormData(event.currentTarget);
     const file = form.get("file");
+    form.delete("assay_mode");
     if (!(file instanceof File) || !file.size || file.size > MAX_PDF_BYTES) {
       setMessage("50 MiB хүртэлх PDF файл сонгоно уу.");
       return;
     }
     setWorking(true);
     try {
-      const result = await run(`lots/${lotId}/assay-parse`, { method: "POST", body: form });
+      const result = await run(`lots/${lotId}/assay-parse?manual=${manualMode}`, { method: "POST", body: form });
       if (!result) return;
       const parsed = readAssayDraft(result);
       if (!parsed) {
@@ -91,6 +93,8 @@ export function AssayWorkbench({
     event.preventDefault();
     if (!draft || !previewReady || !confirmed || busy || working || signed) return;
     setMessage("");
+    if (draft.manual && !manualAssayReady(draft.fields))
+      return setMessage("Дээж, тайлангийн дугаар болон зэсийн хувийг шалгана уу.");
     setWorking(true);
     try {
       const approved = approvedAssay(draft.fields);
@@ -132,7 +136,20 @@ export function AssayWorkbench({
           <label htmlFor="assay-file">Шинжилгээний PDF · 50 MiB хүртэл</label>
           <input id="assay-file" name="file" type="file" accept="application/pdf,.pdf" onChange={resetDraft} disabled={busy || working} required />
         </div>
-        <button className="button primary" disabled={!lotId || busy || working}>Талбаруудыг уншуулах</button>
+        <div className="field">
+          <label htmlFor="assay-mode">Өгөгдөл оруулах арга</label>
+          <select id="assay-mode" name="assay_mode" value={manualMode ? "manual" : "ai"}
+            disabled={busy || working} onChange={(event) => {
+              setManualMode(event.target.value === "manual"); resetDraft();
+            }}>
+            <option value="manual">Гараар бөглөх, AI ашиглахгүй</option>
+            <option value="ai">Gemini-ээр талбар уншуулах</option>
+          </select>
+        </div>
+        {!manualMode && <p className="muted">AI горимд PDF нь Gemini үйлчилгээ рүү дамжина.</p>}
+        <button className="button primary" disabled={!lotId || busy || working}>
+          {manualMode ? "PDF шалгаж ноорог нээх" : "Талбаруудыг уншуулах"}
+        </button>
       </form>
       {message && <p className="banner warning" role="alert">{message}</p>}
       {draft && (
@@ -147,7 +164,7 @@ export function AssayWorkbench({
             onRendered={markPreviewReady}
           />
           <form className="assay-fields" onSubmit={sign}>
-            <h3>Олдсон талбарууд</h3>
+            <h3>{draft.manual ? "PDF-ээс харж бөглөх" : "Олдсон талбарууд"}</h3>
             <div className="assay-field-list">
               {draft.fields.map((field, index) => (
                 <fieldset className="assay-field" data-selected={selected === index} key={index}>
@@ -164,11 +181,11 @@ export function AssayWorkbench({
                   <div className="assay-values">
                     <div className="field">
                       <label htmlFor={`assay-value-${index}`}>Утга</label>
-                      <input id={`assay-value-${index}`} value={field.value ?? ""} maxLength={500} disabled={busy || working || signed} onChange={(event) => changeField(index, "value", event.target.value)} />
+                      <input id={`assay-value-${index}`} value={field.value ?? ""} maxLength={draft.manual ? 80 : 500} disabled={busy || working || signed} onChange={(event) => changeField(index, "value", event.target.value)} />
                     </div>
                     <div className="field">
                       <label htmlFor={`assay-unit-${index}`}>Нэгж</label>
-                      <input id={`assay-unit-${index}`} value={field.unit ?? ""} maxLength={50} disabled={busy || working || signed} onChange={(event) => changeField(index, "unit", event.target.value)} />
+                      <input id={`assay-unit-${index}`} value={field.unit ?? ""} maxLength={50} disabled={draft.manual || busy || working || signed} onChange={(event) => changeField(index, "unit", event.target.value)} />
                     </div>
                   </div>
                 </fieldset>

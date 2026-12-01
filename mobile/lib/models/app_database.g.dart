@@ -1181,6 +1181,26 @@ class $GpsCheckpointsTable extends GpsCheckpoints
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _deviceIdMeta = const VerificationMeta(
+    'deviceId',
+  );
+  @override
+  late final GeneratedColumn<String> deviceId = GeneratedColumn<String>(
+    'device_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _lotIdMeta = const VerificationMeta('lotId');
   @override
   late final GeneratedColumn<String> lotId = GeneratedColumn<String>(
@@ -1257,6 +1277,8 @@ class $GpsCheckpointsTable extends GpsCheckpoints
   @override
   List<GeneratedColumn> get $columns => [
     id,
+    userId,
+    deviceId,
     lotId,
     lat,
     lon,
@@ -1281,6 +1303,18 @@ class $GpsCheckpointsTable extends GpsCheckpoints
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
     } else if (isInserting) {
       context.missing(_idMeta);
+    }
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    }
+    if (data.containsKey('device_id')) {
+      context.handle(
+        _deviceIdMeta,
+        deviceId.isAcceptableOrUnknown(data['device_id']!, _deviceIdMeta),
+      );
     }
     if (data.containsKey('lot_id')) {
       context.handle(
@@ -1352,6 +1386,14 @@ class $GpsCheckpointsTable extends GpsCheckpoints
         DriftSqlType.string,
         data['${effectivePrefix}id'],
       )!,
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      ),
+      deviceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}device_id'],
+      ),
       lotId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}lot_id'],
@@ -1391,6 +1433,8 @@ class $GpsCheckpointsTable extends GpsCheckpoints
 
 class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
   final String id;
+  final String? userId;
+  final String? deviceId;
   final String lotId;
   final double lat;
   final double lon;
@@ -1400,6 +1444,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
   final String syncState;
   const GpsCheckpoint({
     required this.id,
+    this.userId,
+    this.deviceId,
     required this.lotId,
     required this.lat,
     required this.lon,
@@ -1412,6 +1458,12 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
     map['id'] = Variable<String>(id);
+    if (!nullToAbsent || userId != null) {
+      map['user_id'] = Variable<String>(userId);
+    }
+    if (!nullToAbsent || deviceId != null) {
+      map['device_id'] = Variable<String>(deviceId);
+    }
     map['lot_id'] = Variable<String>(lotId);
     map['lat'] = Variable<double>(lat);
     map['lon'] = Variable<double>(lon);
@@ -1425,6 +1477,12 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
   GpsCheckpointsCompanion toCompanion(bool nullToAbsent) {
     return GpsCheckpointsCompanion(
       id: Value(id),
+      userId: userId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(userId),
+      deviceId: deviceId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(deviceId),
       lotId: Value(lotId),
       lat: Value(lat),
       lon: Value(lon),
@@ -1442,6 +1500,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return GpsCheckpoint(
       id: serializer.fromJson<String>(json['id']),
+      userId: serializer.fromJson<String?>(json['userId']),
+      deviceId: serializer.fromJson<String?>(json['deviceId']),
       lotId: serializer.fromJson<String>(json['lotId']),
       lat: serializer.fromJson<double>(json['lat']),
       lon: serializer.fromJson<double>(json['lon']),
@@ -1456,6 +1516,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'id': serializer.toJson<String>(id),
+      'userId': serializer.toJson<String?>(userId),
+      'deviceId': serializer.toJson<String?>(deviceId),
       'lotId': serializer.toJson<String>(lotId),
       'lat': serializer.toJson<double>(lat),
       'lon': serializer.toJson<double>(lon),
@@ -1468,6 +1530,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
 
   GpsCheckpoint copyWith({
     String? id,
+    Value<String?> userId = const Value.absent(),
+    Value<String?> deviceId = const Value.absent(),
     String? lotId,
     double? lat,
     double? lon,
@@ -1477,6 +1541,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
     String? syncState,
   }) => GpsCheckpoint(
     id: id ?? this.id,
+    userId: userId.present ? userId.value : this.userId,
+    deviceId: deviceId.present ? deviceId.value : this.deviceId,
     lotId: lotId ?? this.lotId,
     lat: lat ?? this.lat,
     lon: lon ?? this.lon,
@@ -1488,6 +1554,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
   GpsCheckpoint copyWithCompanion(GpsCheckpointsCompanion data) {
     return GpsCheckpoint(
       id: data.id.present ? data.id.value : this.id,
+      userId: data.userId.present ? data.userId.value : this.userId,
+      deviceId: data.deviceId.present ? data.deviceId.value : this.deviceId,
       lotId: data.lotId.present ? data.lotId.value : this.lotId,
       lat: data.lat.present ? data.lat.value : this.lat,
       lon: data.lon.present ? data.lon.value : this.lon,
@@ -1504,6 +1572,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
   String toString() {
     return (StringBuffer('GpsCheckpoint(')
           ..write('id: $id, ')
+          ..write('userId: $userId, ')
+          ..write('deviceId: $deviceId, ')
           ..write('lotId: $lotId, ')
           ..write('lat: $lat, ')
           ..write('lon: $lon, ')
@@ -1518,6 +1588,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
   @override
   int get hashCode => Object.hash(
     id,
+    userId,
+    deviceId,
     lotId,
     lat,
     lon,
@@ -1531,6 +1603,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
       identical(this, other) ||
       (other is GpsCheckpoint &&
           other.id == this.id &&
+          other.userId == this.userId &&
+          other.deviceId == this.deviceId &&
           other.lotId == this.lotId &&
           other.lat == this.lat &&
           other.lon == this.lon &&
@@ -1542,6 +1616,8 @@ class GpsCheckpoint extends DataClass implements Insertable<GpsCheckpoint> {
 
 class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
   final Value<String> id;
+  final Value<String?> userId;
+  final Value<String?> deviceId;
   final Value<String> lotId;
   final Value<double> lat;
   final Value<double> lon;
@@ -1552,6 +1628,8 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
   final Value<int> rowid;
   const GpsCheckpointsCompanion({
     this.id = const Value.absent(),
+    this.userId = const Value.absent(),
+    this.deviceId = const Value.absent(),
     this.lotId = const Value.absent(),
     this.lat = const Value.absent(),
     this.lon = const Value.absent(),
@@ -1563,6 +1641,8 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
   });
   GpsCheckpointsCompanion.insert({
     required String id,
+    this.userId = const Value.absent(),
+    this.deviceId = const Value.absent(),
     required String lotId,
     required double lat,
     required double lon,
@@ -1580,6 +1660,8 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
        deviceSig = Value(deviceSig);
   static Insertable<GpsCheckpoint> custom({
     Expression<String>? id,
+    Expression<String>? userId,
+    Expression<String>? deviceId,
     Expression<String>? lotId,
     Expression<double>? lat,
     Expression<double>? lon,
@@ -1591,6 +1673,8 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
+      if (userId != null) 'user_id': userId,
+      if (deviceId != null) 'device_id': deviceId,
       if (lotId != null) 'lot_id': lotId,
       if (lat != null) 'lat': lat,
       if (lon != null) 'lon': lon,
@@ -1604,6 +1688,8 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
 
   GpsCheckpointsCompanion copyWith({
     Value<String>? id,
+    Value<String?>? userId,
+    Value<String?>? deviceId,
     Value<String>? lotId,
     Value<double>? lat,
     Value<double>? lon,
@@ -1615,6 +1701,8 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
   }) {
     return GpsCheckpointsCompanion(
       id: id ?? this.id,
+      userId: userId ?? this.userId,
+      deviceId: deviceId ?? this.deviceId,
       lotId: lotId ?? this.lotId,
       lat: lat ?? this.lat,
       lon: lon ?? this.lon,
@@ -1631,6 +1719,12 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
     final map = <String, Expression>{};
     if (id.present) {
       map['id'] = Variable<String>(id.value);
+    }
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (deviceId.present) {
+      map['device_id'] = Variable<String>(deviceId.value);
     }
     if (lotId.present) {
       map['lot_id'] = Variable<String>(lotId.value);
@@ -1663,6 +1757,8 @@ class GpsCheckpointsCompanion extends UpdateCompanion<GpsCheckpoint> {
   String toString() {
     return (StringBuffer('GpsCheckpointsCompanion(')
           ..write('id: $id, ')
+          ..write('userId: $userId, ')
+          ..write('deviceId: $deviceId, ')
           ..write('lotId: $lotId, ')
           ..write('lat: $lat, ')
           ..write('lon: $lon, ')
@@ -3382,6 +3478,8 @@ typedef $$SyncOutboxTableProcessedTableManager =
 typedef $$GpsCheckpointsTableCreateCompanionBuilder =
     GpsCheckpointsCompanion Function({
       required String id,
+      Value<String?> userId,
+      Value<String?> deviceId,
       required String lotId,
       required double lat,
       required double lon,
@@ -3394,6 +3492,8 @@ typedef $$GpsCheckpointsTableCreateCompanionBuilder =
 typedef $$GpsCheckpointsTableUpdateCompanionBuilder =
     GpsCheckpointsCompanion Function({
       Value<String> id,
+      Value<String?> userId,
+      Value<String?> deviceId,
       Value<String> lotId,
       Value<double> lat,
       Value<double> lon,
@@ -3415,6 +3515,16 @@ class $$GpsCheckpointsTableFilterComposer
   });
   ColumnFilters<String> get id => $composableBuilder(
     column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -3468,6 +3578,16 @@ class $$GpsCheckpointsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get lotId => $composableBuilder(
     column: $table.lotId,
     builder: (column) => ColumnOrderings(column),
@@ -3515,6 +3635,12 @@ class $$GpsCheckpointsTableAnnotationComposer
   });
   GeneratedColumn<String> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<String> get deviceId =>
+      $composableBuilder(column: $table.deviceId, builder: (column) => column);
 
   GeneratedColumn<String> get lotId =>
       $composableBuilder(column: $table.lotId, builder: (column) => column);
@@ -3574,6 +3700,8 @@ class $$GpsCheckpointsTableTableManager
           updateCompanionCallback:
               ({
                 Value<String> id = const Value.absent(),
+                Value<String?> userId = const Value.absent(),
+                Value<String?> deviceId = const Value.absent(),
                 Value<String> lotId = const Value.absent(),
                 Value<double> lat = const Value.absent(),
                 Value<double> lon = const Value.absent(),
@@ -3584,6 +3712,8 @@ class $$GpsCheckpointsTableTableManager
                 Value<int> rowid = const Value.absent(),
               }) => GpsCheckpointsCompanion(
                 id: id,
+                userId: userId,
+                deviceId: deviceId,
                 lotId: lotId,
                 lat: lat,
                 lon: lon,
@@ -3596,6 +3726,8 @@ class $$GpsCheckpointsTableTableManager
           createCompanionCallback:
               ({
                 required String id,
+                Value<String?> userId = const Value.absent(),
+                Value<String?> deviceId = const Value.absent(),
                 required String lotId,
                 required double lat,
                 required double lon,
@@ -3606,6 +3738,8 @@ class $$GpsCheckpointsTableTableManager
                 Value<int> rowid = const Value.absent(),
               }) => GpsCheckpointsCompanion.insert(
                 id: id,
+                userId: userId,
+                deviceId: deviceId,
                 lotId: lotId,
                 lat: lat,
                 lon: lon,
