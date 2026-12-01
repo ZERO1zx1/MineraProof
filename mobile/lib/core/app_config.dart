@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 class AppConfig {
@@ -8,6 +10,11 @@ class AppConfig {
 
   final Uri apiBaseUrl;
   final String supabasePublishableKey;
+
+  // Legacy unscoped token keys are never read by this build. Origins cannot
+  // inherit each other's bearer or refresh credentials after an APK update.
+  String storageKey(String key) =>
+      'mp_v2_${base64Url.encode(utf8.encode(apiBaseUrl.origin))}_$key';
 
   factory AppConfig.fromEnvironment() {
     const rawUrl = String.fromEnvironment(

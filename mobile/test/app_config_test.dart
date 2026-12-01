@@ -50,4 +50,24 @@ void main() {
       );
     }
   });
+
+  test('secure storage keys are scoped to the canonical server origin', () {
+    String key(String url) => AppConfig(
+      apiBaseUrl: AppConfig.parseApiOrigin(url),
+      supabasePublishableKey: '',
+    ).storageKey('access_token');
+    expect(
+      key('https://api.example.test'),
+      key('https://api.example.test:443/'),
+    );
+    expect(
+      key('https://api.example.test'),
+      isNot(key('https://other.example.test')),
+    );
+    expect(
+      key('https://api.example.test'),
+      isNot(key('https://api.example.test:8443')),
+    );
+    expect(key('https://api.example.test'), isNot('mp_access_token'));
+  });
 }

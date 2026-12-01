@@ -5,13 +5,16 @@ import 'package:http/http.dart' as http;
 
 import '../core/app_config.dart';
 import 'nfc_service.dart';
+import 'origin_http_client.dart';
 
 class ApiService {
   ApiService(this.config, {http.Client? client})
-    : _client = client ?? http.Client();
+    : _client = OriginHttpClient(config.apiBaseUrl, client);
   final AppConfig config;
   final http.Client _client;
   static const _storage = FlutterSecureStorage();
+
+  void close() => _client.close();
 
   Future<Map<String, dynamic>> login(String identifier, String password) =>
       _postJson('/api/v1/auth/login', {
@@ -231,7 +234,9 @@ class ApiService {
   }
 
   Future<String?> _doRefreshAccessToken() async {
-    final refresh = await _storage.read(key: 'mp_refresh_token');
+    final refresh = await _storage.read(
+      key: config.storageKey('refresh_token'),
+    );
     if (refresh == null) return null;
     final response = await _client
         .post(
@@ -244,11 +249,24 @@ class ApiService {
     final body = jsonDecode(response.body) as Map<String, dynamic>;
     final access = body['access_token'] as String?;
     final rotated = body['refresh_token'] as String?;
-    if (access == null || rotated == null) return null;
-    await _storage.write(key: 'mp_access_token', value: access);
-    await _storage.write(key: 'mp_refresh_token', value: rotated);
+    final storedUser = await _storage.read(key: config.storageKey('user_id'));
+    final refreshedUser = body['user_id'];
+    if (access == null ||
+        rotated == null ||
+        storedUser == null ||
+        (refreshedUser != null && refreshedUser != storedUser)) {
+      return null;
+    }
+    await _storage.write(key: config.storageKey('access_token'), value: access);
+    await _storage.write(
+      key: config.storageKey('refresh_token'),
+      value: rotated,
+    );
     if (body['role'] != null) {
-      await _storage.write(key: 'mp_role', value: body['role'].toString());
+      await _storage.write(
+        key: config.storageKey('role'),
+        value: body['role'].toString(),
+      );
     }
     return access;
   }
