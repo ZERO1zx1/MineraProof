@@ -79,7 +79,8 @@ async fn main() -> anyhow::Result<()> {
             anyhow::bail!("APP_MODE=demo requires an isolated in-memory store; unset DATABASE_URL");
         }
         let state = AppState::new(config);
-        state.insert_fixture(demo_lot()).await;
+        let voided = env::var("MINERAPROOF_DEMO_VOIDED").is_ok_and(|value| value == "1");
+        state.seed_demo_report_history(demo_lot(), voided).await;
         tracing::info!("Using an isolated in-memory store with a synthetic passport");
         (state, None)
     } else if let Ok(database_url) = env::var("DATABASE_URL") {

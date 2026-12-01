@@ -217,6 +217,7 @@ pub struct AuditEntry {
 pub(crate) struct Store {
     lots: HashMap<Uuid, LotRecord>,
     lot_codes: HashMap<String, Uuid>,
+    demo_pdf_history: HashMap<Uuid, Vec<Value>>,
     audits: Vec<AuditEntry>,
     idempotency: HashMap<(String, Uuid), Value>,
 }
@@ -251,6 +252,35 @@ impl AppState {
             password_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
             rate_limiter: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Seeds only the existing isolated demo mode. No PostgreSQL row, signed
+    /// certificate, on-chain anchor, third-party API or live tenant is touched.
+    pub async fn seed_demo_report_history(&self, mut lot: LotRecord, voided: bool) {
+        assert!(self.config.demo_mode && self.pool.is_none() && lot.is_synthetic);
+        let original = sha256_hex(include_bytes!(
+            "../fixtures/demo-reports/assay-rev1-syn.pdf"
+        ));
+        let current = sha256_hex(include_bytes!(
+            "../fixtures/demo-reports/assay-rev2-syn.pdf"
+        ));
+        lot.latest_revision = 2;
+        lot.effective_revision = 2;
+        lot.status = if voided {
+            "VOIDED"
+        } else {
+            "ANCHORED_EFFECTIVE"
+        }
+        .to_owned();
+        lot.lab_pdf_sha256 = Some(current.clone());
+        let history = vec![
+            json!({"revision":2,"sha256":current,"state":if voided {"VOID"} else {"VERIFIED"}}),
+            json!({"revision":1,"sha256":original,"state":"SUPERSEDED"}),
+        ];
+        let mut store = self.store.write().await;
+        store.lot_codes.insert(lot.lot_code.clone(), lot.id);
+        store.demo_pdf_history.insert(lot.id, history);
+        store.lots.insert(lot.id, lot);
     }
 
     pub async fn insert_fixture(&self, lot: LotRecord) {
@@ -523,6 +553,11 @@ async fn public_pdf_revisions(
         .get(&lot_code)
         .and_then(|id| store.lots.get(id))
         .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
+    if let Some(items) = store.demo_pdf_history.get(&lot.id) {
+        return Ok(Json(
+            json!({"lotCode":lot.lot_code,"items":items,"truncated":false}),
+        ));
+    }
     let items: Vec<_> = lot
         .lab_pdf_sha256
         .as_ref()
