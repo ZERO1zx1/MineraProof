@@ -4,9 +4,9 @@
 - **Project:** **MineraProof** — Offline-First Critical Minerals & Carbon Passport (RWA) for Mongolia
 - **Event:** [UB Blockchain Week 2026 Hackathon](https://www.ubblockchainweek.net/hackathon/) · Prize Pool: ₮5,000,000 (1st: ₮3M, 2nd: ₮2M)
 - **Tracks:** `Түүхий эдийн худалдаа` (Commodity Trading) + `Өөрийн сэдэв` (Custom Topic)
-- **Schedule:** Stage 1 `2026-11-30 23:59` (Attendee App + 1-page PDF) → Top 8 Announced `2026-12-01` → Dev Day `2026-12-03` @ IT Park → Final Pitch `2026-12-04` @ TenGer TV (6–8 slides, 10 min + live demo) → Awards `2026-12-05`.
+- **Бүртгэл:** 2026-12-01 23:59 (УБ), [Attendee app](https://www.ubblockchainweek.net/app/hack/). Удирдамжид 8 багийг 12/02-нд сонгоно. Финалын огноо албан ёсны эх сурвалжуудад зөрүүтэй. [Эх сурвалжийн тулгалт ба бэлтгэл](04_HACKATHON_CONTEXT.md).
 
-> Бодит код ба үлдсэн ажлын төлөв: [2026-12-01 хэрэгжилт](07_VERIFIED_IMPLEMENTATION_2026-12-01.md). Энэ файлын архитектур, хөтөлбөрийн огнооны хэсгийг шаардлага/хуучин төлөв гэж уншина.
+> Бодит код ба үлдсэн ажлын төлөв: [2026-12-01 хэрэгжилт](07_VERIFIED_IMPLEMENTATION_2026-12-01.md). Доорх архитектур нь зорилтот загвар. Тайзан дээр зөвхөн шалгасан хэрэгжилтийг бэлэн гэж танилцуулна.
 
 ## Unified Architecture Lock (v6.0)
 1. **Single Hosted Backend (`backend/` — 9 Decoupled Modules):**

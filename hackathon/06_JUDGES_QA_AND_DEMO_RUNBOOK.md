@@ -1,38 +1,33 @@
-# 06 — Final Pitch Script (10 Min), Live Demo Runbook & 15 Judges Q&A
+# 06 · MineraProof · Тайзны 8 слайд, локал демо, шүүгчийн асуулт
 
-## 1. Stage 1 Attendee App Copy-Paste Kit (Deadline: 2026-11-30 23:59)
-- **Team Name:** `ERROR 404`
-- **Project Name:** `MineraProof`
-- **Tracks:** `Түүхий эдийн худалдаа` (Commodity Trading) + `Өөрийн сэдэв` (Custom Topic)
-- **Attachment:** `MineraProof_UBHack2026_OnePage_Proposal.pdf` (1 page A4, 90 KB)
-- **Summary (MN):** MineraProof нь Монголын $7.62B зэс болон критикал минералын экспортын багц бүрийг уурхай (АМГТГ MV- + GPS), сэргээгдэх эрчим хүч (OLOLT I-REC), ISO 17025 лабораторийн гурвалсан Ed25519 гарын үсгээр баталгаажуулж, SHA-256 hash-ийг блокчейнд бэхэлдэг оффлайн-тэргүүн RWA паспорт юм. Говийн сүлжээгүй цэгт Flutter APK дээр `<200B Ed25519+CBOR` QR үүсгэж, гааль ба худалдан авагчид PDF-ийн 1 байтын засварыг шууд илрүүлэн RMI EMRT 2.11 ба EU Battery Passport (2027-02-18) шаардлагад нийцүүлнэ.
+[Шинэ хуваарь, эх сурвалжийн зөрүү, бүртгэлийн бичвэр](../context/04_HACKATHON_CONTEXT.md). Энэ нь өмнөх тайзны хувилбарын оронд хэрэглэнэ. 8 слайд, нэг урсгал, 10 минутын дотор. Хувийн багийн урилгаас огноо, өрөө, очих цагаа баталгаажуулна.
 
-## 2. 10-Minute Final Pitch & Live Demo Choreography (2026-12-04 @ TenGer TV)
-- **00:00–01:00 (Slides 1–2):** Hook with verified 2026 stats (`$7.62B / 42.7%` copper, `40+` docs, `7–35d` lab delays, `2.6%` ESG software, `82 days` to EU Battery Passport).
-- **01:00–02:30 (Slide 3):** 3-party Ed25519 RWA chain (`LOT → SAMPLE → REPORT + REV`), off-chain AES-256-GCM encryption + event-driven on-chain SHA-256 anchor, `<200B` offline QR.
-- **02:30–07:00 (Slide 4 + LIVE DEMO):**
-  1. Mirror **Redmi Note 12 Pro** via USB `scrcpy` on Arch Linux workstation → enable **Airplane Mode**.
-  2. Create lot on **Flutter APK** (GPS + `MV-` license) → sign with Android Keystore → display `<200B` QR.
-  3. Disable Airplane Mode → watch SQLite sync queue flush to Backend.
-  4. On **Next.js Web Portal**, attach OLOLT I-REC + run Gemini API Lab PDF Parser (Screen 17) → human auditor signs → anchor hash on BNB Testnet/Anvil.
-  5. Modify **1 byte** in the assay PDF → drop into Public Verifier → instant red **TAMPERED** alert.
-  6. Show Buyer/Customs **Export Decision Gate** (Screen 25) approving clean lot.
-- **07:00–08:30 (Slides 5–6):** Competitor white space (LMEpassport blind spot) + transparent **Real vs. Simulated** table.
-- **08:30–10:00 (Slides 7–8):** Concrete 90-day Mongolia pilot (OLOLT 99.3% free I-REC, 530 MW Gobi auction, SGS/ALS, MNMA/ТоС) + close.
+## 1. Тайзны эхний өгүүлбэр
 
-## 3. Top 15 Judges Q&A Defense Playbook
-1. **Why blockchain instead of Postgres?** A single company/ministry admin can silently edit Postgres. Four mutually distrusting parties (mine, foreign buyer, customs, green bank) verify off-chain AES-256-GCM encrypted files against neutral on-chain SHA-256 + `effective_revision` commitments.
-2. **Copper isn't in EU CBAM yet—why now?** True—copper is not in CBAM Annex I yet, but copper & lithium ARE directly in **RMI EMRT 2.11 (Apr 2026)** and **LME Insight** green metal premiums; lithium/graphite hit **EU Battery Passport (Feb 18, 2027)**; Mongolia mandates **IFRS S2 in 2028**.
-3. **Garbage-in / Physical cargo swap?** Solved via 4 layers: tamper-evident QR/NFC seal + multi-point mass balance weighbridge reconciliation + independent ISO 17025 lab Ed25519 cross-signing + offline GPS/timestamp.
-4. **Why not LMEpassport / Minespider / Circulor?** LMEpassport only tracks refined metal and exempts LME Copper CoAs; Minespider is AWS/cloud-dependent; Circulor takes 18–24 months + private microwave/Oracle Cloud. MineraProof is the offline-first mine-to-smelter bridge.
-5. **No 4G in Omnogovi?** Flutter APK signs locally via Android Keystore (`<200B` CBOR QR) and queues in SQLite; syncs & anchors on-chain when connectivity returns.
-6. **Offline revocation (`Voided`)?** Offline QR cryptographically proves authenticity & integrity; revocation freshness requires online sync (explicitly badged in UI).
-7. **Commercial confidentiality?** Zero plaintext on-chain; off-chain AES-256-GCM envelope encryption; only 32-byte SHA-256 hashes anchored.
-8. **Why Gemini API instead of local AI?** Zero GPU workstations needed; `gemini-2.5-flash` structured JSON output parses scanned lab PDFs for pennies; human ISO 17025 auditor still signs every value.
-9. **Does encryption / hashing need 2–3 workstations?** No—AES-256-GCM & Ed25519 take <2 ms per file, and anchoring is event-driven per lot, not per block.
-10. **93.2% of exports go to China—why does this matter?** China Customs enforces automated document-cargo consistency checks in 2026, and Chinese smelters supplying EU/Korean EV OEMs increasingly demand upstream EMRT 2.11 provenance.
-11. **Enough Mongolian I-RECs?** OLOLT has 148.1 GWh issued with 99.3% unretired for batch pilots, plus 530 MW Gobi auction (2028) and unregistered Tsetsii (50 MW) / Sainshand (55 MW) wind farms.
-12. **Business model?** Free 90-day pilot → B2B SaaS ($6k–$18k/yr per exporter) + per-lot verification fee + green bank/auditor API access.
-13. **Key compromise / staff turnover?** Org & DID Key Management (Screen 16) supports key rotation & revocation without invalidating historical signed lots.
-14. **Works without government APIs on Day 1?** Yes—Day 1 B2B loop (Mine + SGS/ALS Lab + OLOLT I-REC → Buyer/Green Bank) works independently; MRPAMA & Customs are Phase 2 accelerators.
-15. **Measurable Mongolia impact?** Cuts 7–35 day lab/paper bottlenecks to hours, protects ~19% verified-vs-default carbon cost spreads, and bridges Mongolia's 2.6% ESG software gap ahead of 2028 IFRS S2.
+“Худалдан авагчид нэг ачилтын хоёр лабораторийн тайлан иржээ. Аль нь хүчинтэй вэ? MineraProof-д багцын паспортыг нээгээд файлаа шалгахад шинэ нь, солигдсон нь, өөрчлөгдсөн нь, хүчингүй болсон нь ялгарч харагдана.”
+
+| Хугацаа | Слайд, үйлдэл |
+|---|---|
+| 0:00–1:00 | 1–2: Худалдан авагч ба хуучин PDF ирсэн бодитой жишээ. |
+| 1:00–2:30 | 3–4: Ачилт → дээж → гарын үсэгтэй тайлан → худалдан авагч. Хэн юу бүртгэдэг, блокчэйнд юуг төлөвлөснийг ялгана. |
+| 2:30–6:30 | 5: Локал вэб дээр доорх 4 үр дүнг харуулна. |
+| 6:30–8:00 | 6–7: Одоо ажилладаг хэсэг, синтетик өгөгдөл, пилотын зааг. Худалдан авагчийн шийдвэр яг үзсэн хувилбарт холбогддогийг тестийн үр дүнгээр харуулж болно. |
+| 8:00–9:30 | 8: Уурхай + лаб + худалдан авагчтай хийх пилот. Гар аргаар тулгасан хугацаа ба системээр шалгасан хугацааг адил кейс дээр хэмжинэ. |
+| 9:30–10:00 | Нөөц хугацаа. Асуултад зориулж нэмэлт амлалт бүү оруул. |
+
+## 2. Демо дараалал
+
+1. Урьдчилж `./mineraproof demo` ажиллуул. Энэ нь API түлхүүр шаардахгүй, жишээ өгөгдөл ашигладаг тусгаарласан демо. Анхны Docker image build-д интернэт, хугацаа хэрэгтэй байж болох тул тайзнаас өмнө асааж шалга. [Локал паспорт](http://127.0.0.1:13000/passport/MN-CU-2026-0001).
+2. Паспортын PDF шалгах товч → `assay-rev2-syn.pdf`: **VERIFIED** (бүртгэлтэй шинэ файл таарлаа).
+3. `assay-rev1-syn.pdf`: **SUPERSEDED** (анхны файл мөн боловч шинэ тайлангаар солигдсон).
+4. `assay-mismatch-syn.pdf`: **TAMPERED** (файлын байт бүртгэлтэй таараагүй; санаатай өөрчилсөн эсэхийг систем шийдэхгүй).
+5. Тайзнаас өмнө `MINERAPROOF_DEMO_VOIDED=1 ./mineraproof demo` горимыг тусад нь туршаад дэлгэцийн бичлэг бэлд. Энэ горимд Rev.2 **VOID**, Rev.1 **SUPERSEDED** хэвээр. Дөрөв дэх алхмыг хийх гэж тайзан дээр контейнер дахин build хийх хэрэггүй; урьдчилж бичсэн хэсгийг “дахин үзүүлж буй бичлэг” гэж хэл.
+6. Файлууд: `backend/api-gateway/fixtures/demo-reports/`. Нөөцөд 60–90 секундийн бичлэг, тайзны PPTX-ийн PDF хуулбар, локал файл гурвыг интернэтгүй нээхээр хадгал. Утас, SMS, Gemini, блокчэйн RPC-г үндсэн демогийн нөхцөл болгохгүй.
+
+## 3. Товч хариултууд
+
+- **Блокчэйнгүй болохгүй юу?** Нэг байгууллагад бол өгөгдлийн сан хангалттай. Олон тал бие даан тулгах шаардлагатай бол хэшийг хамтын сүлжээнд бэхлэх нь тус болно. Өнөөдөр локал прототип үзүүлж байна; нийтийн сүлжээний deployment биш.
+- **Файл таарвал лабораторийн дүн үнэн үү?** Үгүй. Файл бүртгүүлсэн байтаараа байна гэдгийг л хэлнэ. Хэмжилтийг лаборатори, биет дээжийн холбоог хүлээлцэх бүртгэл хариуцна.
+- **QR хуулчихвал?** Энгийн QR-г хуулж болно. Түүнийг хуулбарлах боломжгүй, эсвэл GPS цэг ачилтыг баталсан гэж хэлэхгүй. Лац, NFC, маршрут бол пилот.
+- **Интернэтгүй бол?** Локал демо тайзны интернэтээс хамаарахгүй. Бодит системийн хамгийн сүүлийн хувилбар, хүчингүй төлөвийг мэдэхэд шинэчилсэн бүртгэл хэрэгтэй.
+- **Үр дүнгээ яаж хэмжих вэ?** Нэг ижил ачилтын багц дээр гараар тулгах ба паспортаар шалгах хугацаа, хуучин/таарахгүй файлыг зөв ялгасан тоог харьцуулна. Хэмжээгүй хэмнэлт амлахгүй.
