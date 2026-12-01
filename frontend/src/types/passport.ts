@@ -16,6 +16,9 @@ export interface PublicPassportDto {
   labPdfSha256: string | null;
   irecCertId: string | null;
   anchorTxHash: string | null;
+  revocationAnchorStatus?: "QUEUED" | "SUBMITTED" | "CONFIRMED" | "NEEDS_REVIEW" | null;
+  revocationTxHash?: string | null;
+  revocationChainId?: number | null;
   concessionGeoJson: GeoJsonPolygon;
   completedMilestones: number;
   totalMilestones: number;

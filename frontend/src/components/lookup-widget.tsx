@@ -2,16 +2,17 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { checkSignedQr, type PublicQrTrust } from "@/lib/qr-passport";
 import { passportCode } from "@/lib/passport-code";
 
 export function LookupWidget() {
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
-  const [scanning, setScanning] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "opening" | "scanning" | "verifying">("idle");
   const video = useRef<HTMLVideoElement>(null);
-  const stream = useRef<MediaStream | null>(null);
-  const attempt = useRef(0);
+  const attempt = useRef<{ cancel: () => void } | null>(null);
   const router = useRouter();
+  const startButton = useRef<HTMLButtonElement>(null);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -20,98 +21,100 @@ export function LookupWidget() {
       setError("LOT-ID (MN-CU-2026-0001) эсвэл MV лиценз оруулна уу.");
       return;
     }
+    attempt.current?.cancel();
+    setPhase("idle");
     setError("");
     router.push(`/passport/${encodeURIComponent(normalized)}`);
   }
 
-  function closeScanner() {
-    ++attempt.current;
-    stream.current?.getTracks().forEach((track) => track.stop());
-    stream.current = null;
-    if (video.current) video.current.srcObject = null;
-    setScanning(false);
-  }
-
-  useEffect(() => {
-    return () => {
-      attempt.current = attempt.current + 1;
-      stream.current?.getTracks().forEach((track) => track.stop());
-      stream.current = null;
-    };
-  }, []);
+  useEffect(() => () => attempt.current?.cancel(), []);
 
   async function scanQr() {
+    if (attempt.current) return;
     const Detector = (
       window as typeof window & {
         BarcodeDetector?: new (options: { formats: string[] }) => {
-          detect(
-            source: CanvasImageSource,
-          ): Promise<Array<{ rawValue: string }>>;
+          detect(source: CanvasImageSource): Promise<Array<{ rawValue: string }>>;
         };
       }
     ).BarcodeDetector;
     if (!Detector || !navigator.mediaDevices?.getUserMedia) {
-      setError(
-        "Энэ хөтөч камераар QR унших боломжгүй. Кодыг гараар оруулна уу.",
-      );
+      setError("Энэ хөтөчөөр QR унших боломжгүй. Ачилтын кодоо гараар оруулна уу.");
       return;
     }
-    if (scanning) return;
-    const id = ++attempt.current;
-    setError("");
-    setScanning(true);
-    try {
-      const acquired = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment" },
-        audio: false,
-      });
-      if (id !== attempt.current || !video.current) {
-        acquired.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      stream.current = acquired;
+    let camera: MediaStream | undefined;
+    let cancelled = false;
+    const trust = new AbortController();
+    const stopCamera = () => {
+      camera?.getTracks().forEach((track) => track.stop());
       const player = video.current;
-      player.srcObject = acquired;
+      if (player && player.srcObject === camera) player.srcObject = null;
+    };
+    const current = {
+      cancel() {
+        cancelled = true;
+        trust.abort();
+        stopCamera();
+        if (attempt.current === current) attempt.current = null;
+      },
+    };
+    attempt.current = current;
+    setError("");
+    setPhase("opening");
+    try {
+      camera = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+      const player = video.current;
+      if (cancelled || !player) return;
+      player.srcObject = camera;
       await player.play();
+      if (cancelled) return;
+      setPhase("scanning");
       const detector = new Detector({ formats: ["qr_code"] });
       const deadline = Date.now() + 30_000;
-      while (id === attempt.current && Date.now() < deadline) {
+      while (!cancelled && Date.now() < deadline) {
         const codes = await detector.detect(player);
-        if (id !== attempt.current) return;
-        if (codes[0]?.rawValue) {
-          const raw = codes[0].rawValue;
-          const parsed = URL.canParse(raw) ? new URL(raw) : null;
-          const linked = parsed && ["http:", "https:"].includes(parsed.protocol)
-            ? parsed.pathname.match(/^\/passport\/([^/]+)\/?$/)?.[1] : null;
-          let code = passportCode(linked || raw);
-          if (!code) {
-            acquired.getTracks().forEach((track) => track.stop());
-            try {
-              const { checkSignedQr } = await import("@/lib/qr-passport");
-              code = await checkSignedQr(raw, async (lot, revision) => {
-                const response = await fetch(`/api/public/qr-trust/${lot}/${revision}`, {
-                  cache: "no-store", signal: AbortSignal.timeout(7_000),
-                });
-                if (!response.ok) throw new Error("QR_TRUST");
-                return response.json();
+        if (cancelled) return;
+        if (codes[0]) {
+          stopCamera();
+          setPhase("verifying");
+          let code: string;
+          try {
+            code = await checkSignedQr(codes[0].rawValue, async (lot, revision) => {
+              const response = await fetch(`/api/public/qr-trust/${encodeURIComponent(lot)}/${revision}`, {
+                cache: "no-store",
+                signal: AbortSignal.any([trust.signal, AbortSignal.timeout(12_000)]),
               });
-            } catch {
-              if (id === attempt.current) setError("QR баталгаажсангүй. Кодоо гараар оруулах эсвэл холболтоо шалгана уу.");
-              return;
+              if (!response.ok) throw new Error("QR_REGISTRY");
+              return response.json() as Promise<PublicQrTrust>;
+            });
+          } catch (cause) {
+            if (!cancelled) {
+              setError(cause instanceof Error && cause.message === "QR_FORMAT"
+                ? "Энэ нь MineraProof-ийн гарын үсэгтэй QR биш. Ачилтын кодоо гараар оруулж болно."
+                : "QR-ийн гарын үсгийг бүртгэлээр баталж чадсангүй. Үүнийг баталгаатай гэж бүү үзээрэй.");
             }
+            return;
           }
-          if (id !== attempt.current) return;
+          if (cancelled) return;
           setValue(code);
           router.push(`/passport/${encodeURIComponent(code)}`);
           return;
         }
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
-      if (id === attempt.current) setError("QR унших хугацаа дууслаа.");
-    } catch {
-      if (id === attempt.current) setError("Камер нээх эсвэл QR унших боломжгүй байна. Кодоо гараар оруулна уу.");
+      if (!cancelled) setError("QR унших хугацаа дууслаа. Дахин оролдоно уу.");
+    } catch (cause) {
+      if (!cancelled) {
+        setError(cause instanceof DOMException && cause.name === "NotAllowedError"
+          ? "Камер ашиглах зөвшөөрөл олгоогүй. Зөвшөөрөх эсвэл кодоо гараар оруулна уу."
+          : "Камераар QR уншиж чадсангүй. Кодоо гараар оруулж болно.");
+      }
     } finally {
-      if (id === attempt.current) closeScanner();
+      stopCamera();
+      if (attempt.current === current) {
+        attempt.current = null;
+        setPhase("idle");
+      }
     }
   }
 
@@ -127,6 +130,7 @@ export function LookupWidget() {
           autoComplete="off"
           spellCheck={false}
           aria-describedby="lookup-help"
+          aria-invalid={error ? true : undefined}
         />
         <button className="button primary" type="submit">
           Шалгах →
@@ -138,22 +142,27 @@ export function LookupWidget() {
         aria-live="polite"
       >
         {error ||
-          "Хайлт хийхэд нэвтрэх шаардлагагүй."}
+          "Бүртгэлийг нэвтрэхгүйгээр харна. QR нь биет лац, ачилтын агууламжийг батлахгүй."}
       </p>
       <div className="inline-actions">
-        <button type="button" className="text-button" onClick={scanQr} disabled={scanning}>
+        <button type="button" ref={startButton} className="text-button" onClick={scanQr} disabled={phase !== "idle"}>
           ▣ QR камер уншуулах
         </button>
         <a className="text-button" href="/verify">
           ⌁ PDF тайлан шалгах
         </a>
       </div>
-      <div className="scanner-sheet" hidden={!scanning} style={scanning ? undefined : { display: "none" }}>
-          <video ref={video} muted playsInline aria-label="QR camera preview" />
+      <div className="scanner-sheet" hidden={phase === "idle"} style={phase === "idle" ? { display: "none" } : undefined}>
+          <video ref={video} muted playsInline aria-label="QR уншуулах камер" />
+          <p role="status">{phase === "opening" ? "Камерын зөвшөөрөл хүлээж байна…" : phase === "verifying" ? "Гарын үсгийг бүртгэлээр шалгаж байна…" : "QR кодоо камерт тааруулна уу."}</p>
           <button
             type="button"
             className="button secondary"
-            onClick={closeScanner}
+            onClick={() => {
+              attempt.current?.cancel();
+              setPhase("idle");
+              window.requestAnimationFrame(() => startButton.current?.focus());
+            }}
           >
             Цуцлах
           </button>

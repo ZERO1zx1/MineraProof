@@ -94,7 +94,7 @@ generate_env() {
     printf 'GEMINI_COMPLIANCE_FILE_SEARCH_STORE=\n'
     printf 'AI_ASSISTANT_URL=http://ai-assistant:8091\n'
     printf 'DOC_PARSER_URL=http://doc-parser:8090\n'
-    printf 'CHAIN_RPC_URL=\nCHAIN_ANCHOR_PRIVATE_KEY=\nCHAIN_ANCHOR_CONTRACT_ADDRESS=\nCHAIN_CONFIRMATIONS=4\n'
+    printf 'CHAIN_RPC_URL=\nCHAIN_EXPECTED_CHAIN_ID=\nCHAIN_ANCHOR_PRIVATE_KEY=\nCHAIN_ANCHOR_CONTRACT_ADDRESS=\nCHAIN_CONFIRMATIONS=4\n'
   } > "$ENV_FILE"
   chmod 600 "$ENV_FILE"
   printf 'Created local-only secrets in %s (mode 0600).\n' "$ENV_FILE"

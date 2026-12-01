@@ -60,7 +60,7 @@ services:
     environment:
       DATABASE_DIRECT_URL: postgresql://mineraproof:${POSTGRES_PASSWORD:?Run ./mineraproof env first}@postgres:5432/mineraproof
     depends_on:
-      postgres: { condition: service_healthy }
+      api: { condition: service_healthy }
     restart: unless-stopped
 
   doc-parser:

@@ -46,6 +46,9 @@ export default async function PassportPage({
     );
 
   const valid = passport.status === "ANCHORED_EFFECTIVE";
+  const voided = passport.status === "VOIDED";
+  const revocation = passport.revocationAnchorStatus;
+  const immutableVoid = revocation === "CONFIRMED" && Boolean(passport.revocationTxHash);
   return (
     <div className="page-shell">
       <header className="page-header">
@@ -57,6 +60,12 @@ export default async function PassportPage({
       <div className={`banner ${valid ? "success" : "warning"}`}>
         <strong>{valid ? "✓ Хүчинтэй" : passport.status === "VOIDED" ? "Хүчингүй" : "Хүчинтэй гэж батлагдаагүй"}</strong>
         {passport.effectiveRevision > 0 && <> · Хувилбар {passport.effectiveRevision}</>}
+        {voided && !passport.isSynthetic && <p>
+          {immutableVoid ? "Хүчингүй болгосон тэмдэглэгээ блокчэйнд баталгаажсан."
+            : revocation === "QUEUED" || revocation === "SUBMITTED" ? "Бүртгэлд хүчингүй. Блокчэйний баталгааг хүлээж байна."
+            : revocation === "NEEDS_REVIEW" ? "Бүртгэлд хүчингүй. Блокчэйний баталгааг нягталж байна."
+            : "Бүртгэлд хүчингүй. Блокчэйний баталгааны мэдээлэл алга."}
+        </p>}
       </div>
       <div className="data-grid">
         <Data label="MV лиценз" value={passport.mvLicense} />
@@ -78,6 +87,7 @@ export default async function PassportPage({
           value={passport.anchorTxHash || (passport.isSynthetic ? "Демод гүйлгээ хийхгүй" : "Бүртгэгдээгүй")}
           mono
         />
+        {voided && immutableVoid && passport.revocationTxHash && <Data label="Хүчингүй болгосон гүйлгээ" value={passport.revocationTxHash} mono />}
       </div>
       <ConcessionMap polygon={passport.concessionGeoJson} />
       <div className="passport-actions">

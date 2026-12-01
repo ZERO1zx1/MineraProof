@@ -1,3 +1,5 @@
+pub mod revocation;
+
 use mineraproof_trust_core::{RevisionHead, RevisionState, TrustError};
 
 pub fn receipt_confirmed(head: RevisionHead) -> Result<RevisionHead, TrustError> {

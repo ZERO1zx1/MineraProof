@@ -112,6 +112,9 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
     let contract = Uuid::new_v4();
     let lab = Uuid::new_v4();
     let other = Uuid::new_v4();
+    let mine_user = Uuid::new_v4();
+    let driver_user = Uuid::new_v4();
+    let other_driver = Uuid::new_v4();
     let mine = Uuid::new_v4();
     let buyer = Uuid::new_v4();
     let lab_org = Uuid::new_v4();
@@ -120,17 +123,24 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
             .bind(org).bind(format!("did:web:demo.invalid:{org}")).bind(kind).bind("0".repeat(64))
             .execute(&pool).await.unwrap();
     }
-    for user in [lab, other] {
+    for (user, org, role) in [
+        (lab, lab_org, "LAB_AUDITOR"),
+        (other, lab_org, "LAB_AUDITOR"),
+        (mine_user, mine, "MINE_OPERATOR"),
+        (driver_user, mine, "DRIVER"),
+        (other_driver, mine, "DRIVER"),
+    ] {
         sqlx::query("insert into public.users(id,org_id,email,password_phc,full_name) values ($1,$2,$3,'test-only','Synthetic tester')")
-            .bind(user).bind(lab_org).bind(format!("{user}@demo.invalid")).execute(&pool).await.unwrap();
-        sqlx::query("insert into public.user_roles(user_id,role) values ($1,'LAB_AUDITOR')")
+            .bind(user).bind(org).bind(format!("{user}@demo.invalid")).execute(&pool).await.unwrap();
+        sqlx::query("insert into public.user_roles(user_id,role) values ($1,$2::public.app_role)")
             .bind(user)
+            .bind(role)
             .execute(&pool)
             .await
             .unwrap();
     }
-    sqlx::query("insert into public.lots(id,org_id,lot_code,mv_license,concession_geojson,curr_hash,is_synthetic,latest_revision) values ($1,$2,'MN-CU-2026-0034','MV-54323',$3,$4,true,1)")
-        .bind(lot).bind(mine).bind(json!({"type":"Polygon","coordinates":[]})).bind("7".repeat(64))
+    sqlx::query("insert into public.lots(id,org_id,lot_code,mv_license,concession_geojson,curr_hash,is_synthetic,latest_revision,driver_user_id) values ($1,$2,'MN-CU-2026-0034','MV-54323',$3,$4,true,1,$5)")
+        .bind(lot).bind(mine).bind(json!({"type":"Polygon","coordinates":[]})).bind("7".repeat(64)).bind(driver_user)
         .execute(&pool).await.unwrap();
     sqlx::query("insert into public.lot_contracts(id,lot_id,contract_ref_code,seller_org_id,buyer_org_id,terms_enc,terms_jcs_sha256,seller_sig,status) values ($1,$2,'SYNTHETIC-C-34',$3,$4,'fixture',$5,'test-only','ACTIVE')")
         .bind(contract).bind(lot).bind(mine).bind(buyer).bind("3".repeat(64))
@@ -162,8 +172,8 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
         .output()
         .unwrap();
     assert!(pk.status.success());
-    sqlx::query("update public.users set device_pubkey_ed25519=$2 where id=$1")
-        .bind(lab)
+    sqlx::query("update public.users set device_pubkey_ed25519=$2 where id=any($1)")
+        .bind(vec![lab, other, mine_user, driver_user])
         .bind(hex::encode(&pk.stdout[pk.stdout.len() - 32..]))
         .execute(&pool)
         .await
@@ -292,6 +302,243 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
         .fetch_one(&pool)
     };
     assert!(!consumed().await.unwrap());
+    let denied = submit(hex::encode(&signature.stdout)).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&to_bytes(denied.into_body(), 4096).await.unwrap())
+            .unwrap()["code"],
+        "SAMPLE_CUSTODY_NOT_ACCEPTED_BY_LAB"
+    );
+    assert!(!consumed().await.unwrap());
+
+    let root = format!("/api/v1/lots/{lot}/samples");
+    let sample = "SYN-SAMPLE-34";
+    let path = format!("{root}/{sample}");
+    let mine_token = format!("demo:MINE_OPERATOR:{mine_user}:{mine}");
+    let driver_token = format!("demo:DRIVER:{driver_user}:{mine}");
+    let lab_token = format!("demo:LAB_AUDITOR:{lab}:{lab_org}");
+    let outsider_token = format!("demo:LAB_AUDITOR:{other}:{lab_org}");
+    let sign_payload = |signed_payload: &Value| {
+        std::fs::write(
+            &input_path,
+            mineraproof_trust_core::passport_signing_message(signed_payload).unwrap(),
+        )
+        .unwrap();
+        let signed = std::process::Command::new("openssl")
+            .args(["pkeyutl", "-sign", "-rawin", "-inkey"])
+            .arg(&key)
+            .arg("-in")
+            .arg(&input_path)
+            .output()
+            .unwrap();
+        assert!(signed.status.success());
+        hex::encode(signed.stdout)
+    };
+    let assign_driver = |assignee: Uuid| {
+        let sig = sign_payload(&json!({"lot_id":lot,"driver_user_id":assignee}));
+        router.clone().oneshot(
+            Request::post(format!("/api/v1/lots/{lot}/assign-driver"))
+                .header("authorization", format!("Bearer {mine_token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"driver_user_id":assignee,"assign_sig":sig}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let custody = |uri: String, token: &str, event: &str, fields: Value| {
+        let mut signed_payload = fields.clone();
+        signed_payload["event"] = json!(event);
+        signed_payload["lot_id"] = json!(lot);
+        signed_payload["sample_code"] = json!(sample);
+        let mut payload = fields;
+        payload["signature"] = json!(sign_payload(&signed_payload));
+        router.clone().oneshot(
+            Request::post(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+    };
+    let response = custody(
+        root.clone(),
+        &mine_token,
+        "SAMPLE_REGISTERED",
+        json!({"sample_code":sample,"seal_code":"SYN-SEAL-34"}),
+    )
+    .await
+    .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let driver_offer = Uuid::new_v4();
+    let driver_offer_body = json!({"to_user_id":driver_user,"offer_id":driver_offer});
+    assert_eq!(
+        custody(
+            format!("{path}/offer"),
+            &mine_token,
+            "SAMPLE_TRANSFER_OFFERED",
+            driver_offer_body
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::CREATED
+    );
+    let pending_block = assign_driver(other_driver).await.unwrap();
+    assert_eq!(pending_block.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&to_bytes(pending_block.into_body(), 4096).await.unwrap())
+            .unwrap()["code"],
+        "DRIVER_HAS_OPEN_CUSTODY_OFFER"
+    );
+    assert_eq!(
+        custody(
+            format!("{path}/accept"),
+            &lab_token,
+            "SAMPLE_TRANSFER_ACCEPTED",
+            json!({"offer_id":driver_offer})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        custody(
+            format!("{path}/accept"),
+            &driver_token,
+            "SAMPLE_TRANSFER_ACCEPTED",
+            json!({"offer_id":driver_offer})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::OK
+    );
+    let holder_block = assign_driver(other_driver).await.unwrap();
+    assert_eq!(holder_block.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&to_bytes(holder_block.into_body(), 4096).await.unwrap())
+            .unwrap()["code"],
+        "DRIVER_HOLDS_CUSTODY_SAMPLE"
+    );
+    assert_eq!(
+        assign_driver(driver_user).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let cancelled = Uuid::new_v4();
+    let cancelled_body = json!({"to_user_id":lab,"offer_id":cancelled});
+    assert_eq!(
+        custody(
+            format!("{path}/offer"),
+            &driver_token,
+            "SAMPLE_TRANSFER_OFFERED",
+            cancelled_body.clone()
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        custody(
+            format!("{path}/cancel"),
+            &driver_token,
+            "SAMPLE_TRANSFER_CANCELLED",
+            json!({"offer_id":cancelled})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        custody(
+            format!("{path}/offer"),
+            &driver_token,
+            "SAMPLE_TRANSFER_OFFERED",
+            cancelled_body
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::CONFLICT
+    );
+    let lab_offer = Uuid::new_v4();
+    assert_eq!(
+        custody(
+            format!("{path}/offer"),
+            &driver_token,
+            "SAMPLE_TRANSFER_OFFERED",
+            json!({"to_user_id":lab,"offer_id":lab_offer})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        custody(
+            format!("{path}/accept"),
+            &outsider_token,
+            "SAMPLE_TRANSFER_ACCEPTED",
+            json!({"offer_id":lab_offer})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        custody(
+            format!("{path}/accept"),
+            &lab_token,
+            "SAMPLE_TRANSFER_ACCEPTED",
+            json!({"offer_id":lab_offer})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::OK
+    );
+    let history = router
+        .clone()
+        .oneshot(
+            Request::get(&path)
+                .header("authorization", format!("Bearer {lab_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(history.status(), StatusCode::OK);
+    let history: Value =
+        serde_json::from_slice(&to_bytes(history.into_body(), 16_384).await.unwrap()).unwrap();
+    assert_eq!(history["holder_user_id"], json!(lab));
+    assert_eq!(history["events"].as_array().unwrap().len(), 7);
+    assert_eq!(
+        assign_driver(other_driver).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        assign_driver(driver_user).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert!(
+        sqlx::query("update public.sample_custody_events set event=event where lot_id=$1")
+            .bind(lot)
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+
     let response = submit(hex::encode(&signature.stdout)).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
@@ -302,8 +549,8 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
         String::from_utf8_lossy(&bytes)
     );
     assert!(consumed().await.unwrap());
-    let projection = sqlx::query_as::<_, (String, String, String, String)>(
-        r#"select r.cu_grade_pct,r.moisture_pct,a.sample_code,a.report_no
+    let projection = sqlx::query_as::<_, (String, String, String, String, i32)>(
+        r#"select r.cu_grade_pct,r.moisture_pct,a.sample_code,a.report_no,a.custody_acceptance_seq
         from public.lot_revisions r join public.lot_assay_reports a using(lot_id,rev_num)
         where r.lot_id=$1 and r.rev_num=2"#,
     )
@@ -317,7 +564,8 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
             "28.4100".into(),
             "7.2500".into(),
             "SYN-SAMPLE-34".into(),
-            "SYN-R1".into()
+            "SYN-R1".into(),
+            7,
         )
     );
     assert_eq!(
@@ -359,10 +607,10 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
     let review: Value =
         serde_json::from_slice(&to_bytes(review.into_body(), 4096).await.unwrap()).unwrap();
     assert_eq!(review["assay_sha256"], draft["pdf_sha256"]);
-    let export = |rev: i32, hash: Value| {
+    let export = |rev: i32, hash: Value, decision: &str| {
         let mut signed = json!({"event":"EXPORT_GATE_DECISION_V2","lot_id":lot,"expected_revision":rev,
             "expected_revision_sha256":hash,"expected_assay_sha256":review["assay_sha256"],
-            "decision":"APPROVE","reason_code":"SYNTHETIC_TEST","note":null});
+            "decision":decision,"reason_code":"SYNTHETIC_TEST","note":null});
         std::fs::write(
             &input_path,
             mineraproof_trust_core::passport_signing_message(&signed).unwrap(),
@@ -388,7 +636,7 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
                 .unwrap(),
         )
     };
-    let stale = export(2, json!("e".repeat(64))).await.unwrap();
+    let stale = export(2, json!("e".repeat(64)), "APPROVE").await.unwrap();
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     let bytes = to_bytes(stale.into_body(), 4096).await.unwrap();
     assert!(
@@ -396,7 +644,9 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
         "{:?}",
         bytes
     );
-    let incomplete = export(2, review["revision_sha256"].clone()).await.unwrap();
+    let incomplete = export(2, review["revision_sha256"].clone(), "APPROVE")
+        .await
+        .unwrap();
     assert_eq!(incomplete.status(), StatusCode::CONFLICT);
     let bytes = to_bytes(incomplete.into_body(), 4096).await.unwrap();
     assert!(
@@ -404,15 +654,16 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
         "{:?}",
         bytes
     );
-    let decisions: i64 =
-        sqlx::query_scalar("select count(*) from public.export_decisions where lot_id=$1")
-            .bind(lot)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let decisions: i64 = sqlx::query_scalar(
+        "select count(*) from public.export_decisions where lot_id=$1 and decision='APPROVE'",
+    )
+    .bind(lot)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(decisions, 0);
-    // Synthetic completion only: prove the V2 write path without pretending
-    // the real project can yet certify GPS transit or use a live energy registry.
+    // Fixture completeness for the V2 decision; GPS assessment itself is
+    // covered in its own API integration test, without a live energy registry.
     let next_hash = "f".repeat(64);
     sqlx::query(
         r#"insert into public.lot_revisions
@@ -444,7 +695,39 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
         sqlx::query("insert into public.contract_milestones(contract_id,lot_id,assigned_role,milestone_code,status) values ($1,$2,$3::public.app_role,$4,'COMPLETED')")
             .bind(contract).bind(lot).bind(role).bind(milestone).execute(&pool).await.unwrap();
     }
-    let response = export(3, json!(next_hash)).await.unwrap();
+    let plan = Uuid::new_v4();
+    let assessment = "9".repeat(64);
+    sqlx::query(
+        r#"insert into public.gps_route_plans
+           (id,lot_id,driver_user_id,operator_user_id,coordinates,starts_at_utc,ends_at_utc,
+            corridor_m,max_gap_seconds,plan_sha256,signed_payload,route_sig,created_at)
+           values($1,$2,$3,$4,$5,now()-interval '1 hour',now()-interval '30 minutes',
+                  150,300,$6,'{}'::jsonb,'synthetic',now()-interval '2 hours')"#,
+    )
+    .bind(plan)
+    .bind(lot)
+    .bind(driver_user)
+    .bind(mine_user)
+    .bind(json!([[104.0, 43.0], [104.02, 43.0]]))
+    .bind("8".repeat(64))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("update public.lots set gps_route_plan_id=$2 where id=$1")
+        .bind(lot)
+        .bind(plan)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into public.gps_route_assessments(route_plan_id,assessed_by,checkpoint_count,assessment_sha256) values($1,$2,3,$3)",
+    )
+    .bind(plan).bind(mine_user).bind(&assessment).execute(&pool).await.unwrap();
+    sqlx::query(
+        "update public.contract_milestones set assigned_user_id=$2,evidence_sig_hash=$3 where lot_id=$1 and milestone_code='GPS_TRANSIT_VERIFIED'",
+    )
+    .bind(lot).bind(driver_user).bind(&assessment).execute(&pool).await.unwrap();
+    let response = export(3, json!(next_hash), "APPROVE").await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(
@@ -460,9 +743,68 @@ async fn manual_lab_draft_requires_named_assignee_and_no_gemini() {
         (
             3,
             2,
-            next_hash,
+            next_hash.clone(),
             draft["pdf_sha256"].as_str().unwrap().into()
         )
     );
+    let hold = export(3, json!(next_hash), "HOLD").await.unwrap();
+    assert_eq!(hold.status(), StatusCode::OK);
+    sqlx::query(
+        "update public.contract_milestones set status='DISPUTED'
+         where lot_id=$1 and milestone_code='GPS_TRANSIT_VERIFIED'",
+    )
+    .bind(lot)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let wrong_block = export(2, json!(next_hash), "BLOCK").await.unwrap();
+    assert_eq!(wrong_block.status(), StatusCode::CONFLICT);
+    let block = export(3, json!(next_hash), "BLOCK").await.unwrap();
+    let status = block.status();
+    let bytes = to_bytes(block.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let block_json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(block_json["status"], "VOIDED");
+    assert_eq!(block_json["revocation_anchor_status"], "LOCAL_ONLY");
+    let persisted: (String, i32, String, String) = sqlx::query_as(
+        "select l.status::text,l.effective_revision,r.state::text,v.status
+         from public.lots l join public.lot_revisions r on r.lot_id=l.id and r.rev_num=l.effective_revision
+         join public.chain_revocations v on v.lot_id=l.id where l.id=$1",
+    )
+    .bind(lot)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        persisted,
+        ("VOIDED".into(), 3, "REVOKED".into(), "LOCAL_ONLY".into())
+    );
+    let passport = router
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/public/passport/MN-CU-2026-0034")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = passport.status();
+    let bytes = to_bytes(passport.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let passport: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(passport["status"], "VOIDED");
+    assert_eq!(passport["revocationAnchorStatus"], "LOCAL_ONLY");
+    assert!(passport["labPdfSha256"].is_null());
+    assert!(passport.get("revocationTxHash").is_none());
     parser_task.abort();
 }

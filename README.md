@@ -25,6 +25,9 @@ Requirements for the bundled launcher: Docker Compose, `curl`, `openssl`, and `u
 
 Open `http://127.0.0.1:3000`. The production database starts empty by design. Use the one-time `BOOTSTRAP_TOKEN` from the server-side `.env` at `/setup`, then provision organizations/users at `/key-setup` and log in at `/login`.
 
+For a non-demo rollout, follow the [production acceptance checklist (MN)](docs/PRODUCTION_ACCEPTANCE_MN.md).
+It covers signed sample custody, driver route assessment, buyer review, the public passport, and chain finality.
+
 For a quick public demo, run `./mineraproof demo` and open `http://127.0.0.1:13000/`. Choose the sample passport or try all four PDF checks without restarting the server. After building the images, rehearse offline with `./mineraproof demo --no-build`. Stop with `./mineraproof demo-down`. See the [Mongolian web demo guide](docs/WEB_DEMO_MN.md).
 
 Useful launcher commands:

@@ -10,6 +10,33 @@ use std::process::Command;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+fn sign(value: &Value) -> String {
+    let dir = std::env::temp_dir().join(format!("mineraproof-gps-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let key = dir.join("fixture.der");
+    let message = dir.join("payload");
+    std::fs::write(
+        &key,
+        hex::decode(concat!(
+            "302e020100300506032b657004220420",
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&message, passport_signing_message(value).unwrap()).unwrap();
+    let result = Command::new("openssl")
+        .args(["pkeyutl", "-sign", "-rawin", "-keyform", "DER", "-inkey"])
+        .arg(&key)
+        .arg("-in")
+        .arg(&message)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(result.status.success());
+    hex::encode(result.stdout)
+}
+
 // Uses a disposable PostgreSQL database and a public RFC 8032 test seed,
 // never the deployment database or a real Android signing key.
 #[tokio::test]
@@ -161,7 +188,7 @@ async fn gps_retry_privacy_and_outage_window() {
             Some(format!("demo:MINE_OPERATOR:{user_other}:{org}")),
             StatusCode::OK,
         ),
-        (Some(driver), StatusCode::OK),
+        (Some(driver.clone()), StatusCode::OK),
     ] {
         let response = router
             .clone()
@@ -186,4 +213,167 @@ async fn gps_retry_privacy_and_outage_window() {
     .await
     .unwrap();
     assert!(!direct);
+
+    let operator_id = Uuid::new_v4();
+    sqlx::query("insert into public.users(id,org_id,email,password_phc,full_name) values($1,$2,$3,'test-only','Synthetic route planner')")
+        .bind(operator_id).bind(org).bind(format!("{operator_id}@demo.invalid")).execute(&pool).await.unwrap();
+    let operator = format!("demo:MINE_OPERATOR:{operator_id}:{org}");
+    let route_path = format!("{path}/route");
+    let assess_path = format!("{path}/assess");
+    let send = |target: String, method: Method, token: String, value: Option<Value>| {
+        let router = router.clone();
+        async move {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(target)
+                .header("authorization", format!("Bearer {token}"));
+            if value.is_some() {
+                request = request.header("content-type", "application/json");
+            }
+            let request = request
+                .body(
+                    value
+                        .map(|x| Body::from(x.to_string()))
+                        .unwrap_or_else(Body::empty),
+                )
+                .unwrap();
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = serde_json::from_slice::<Value>(
+                &to_bytes(response.into_body(), 8192).await.unwrap(),
+            )
+            .unwrap();
+            (status, body)
+        }
+    };
+    let coordinates = json!([[104.0, 43.0], [104.018, 43.0]]);
+    let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
+    let utc =
+        |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let payload_for_plan = |starts, ends| {
+        json!({
+            "action":"PLAN_GPS_ROUTE_V1","lot_id":lot,"driver_user_id":user,
+            "coordinates":coordinates,"starts_at_utc":utc(starts),"ends_at_utc":utc(ends),
+            "corridor_m":150,"max_gap_seconds":60
+        })
+    };
+    let future = payload_for_plan(
+        now + chrono::Duration::minutes(1),
+        now + chrono::Duration::minutes(5),
+    );
+    let mut request_body = future.clone();
+    let object = request_body.as_object_mut().unwrap();
+    object.remove("action");
+    object.remove("lot_id");
+    object.insert("route_sig".to_owned(), json!(sign(&future)));
+    let (status, body) = send(
+        route_path.clone(),
+        Method::POST,
+        operator.clone(),
+        Some(request_body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["assigned_driver_user_id"], json!(user));
+    let (status, body) = send(assess_path.clone(), Method::POST, operator.clone(), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "GPS_ROUTE_WINDOW_STILL_OPEN");
+    assert_eq!(
+        send(
+            route_path.clone(),
+            Method::POST,
+            driver.clone(),
+            Some(request_body)
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    // Seed the same kind of correctly signed plan with a historical clock in
+    // the isolated DB; the production POST intentionally rejects backdating.
+    let starts = now - chrono::Duration::hours(1);
+    let ends = starts + chrono::Duration::minutes(2);
+    let historical = payload_for_plan(starts, ends);
+    let historical_sig = sign(&historical);
+    let historical_hash = mineraproof_trust_core::sha256_hex(
+        &mineraproof_trust_core::canonicalize(&historical).unwrap(),
+    );
+    let plan = Uuid::new_v4();
+    sqlx::query("insert into public.gps_route_plans
+        (id,lot_id,driver_user_id,operator_user_id,coordinates,starts_at_utc,ends_at_utc,corridor_m,max_gap_seconds,plan_sha256,signed_payload,route_sig,created_at)
+      values($1,$2,$3,$4,$5,$6,$7,150,60,$8,$9,$10,$11)")
+        .bind(plan).bind(lot).bind(user).bind(operator_id).bind(&coordinates).bind(starts).bind(ends)
+        .bind(historical_hash).bind(historical).bind(historical_sig).bind(starts-chrono::Duration::minutes(5))
+        .execute(&pool).await.unwrap();
+    sqlx::query("update public.lots set gps_route_plan_id=$2 where id=$1")
+        .bind(lot)
+        .bind(plan)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let submit = |lon, lat, seconds| {
+        let mut point = json!({
+            "lot_id":lot,"device_id":device,"lon":lon,"lat":lat,"accuracy_m":8.0,
+            "recorded_at_utc":utc(starts + chrono::Duration::seconds(seconds))
+        });
+        let signature = sign(&point);
+        point.as_object_mut().unwrap().remove("lot_id");
+        point["device_sig"] = json!(signature);
+        send(path.clone(), Method::POST, driver.clone(), Some(point))
+    };
+    let (status, body) = send(assess_path.clone(), Method::POST, operator.clone(), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["checkpoint_count"], 0,
+        "two-day-old point lies outside route window"
+    );
+    for (lon, seconds) in [(104.0, 0), (104.009, 30), (104.018, 60)] {
+        let (status, body) = submit(lon, 43.0, seconds).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, verified) = send(assess_path.clone(), Method::POST, operator.clone(), None).await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified["status"], "VERIFIED");
+    assert_eq!(verified["checkpoint_count"], 3);
+    assert_eq!(
+        send(assess_path.clone(), Method::POST, operator.clone(), None)
+            .await
+            .1,
+        verified
+    );
+    assert_eq!(
+        send(route_path.clone(), Method::GET, driver.clone(), None)
+            .await
+            .1["assessment"]["status"],
+        "VERIFIED"
+    );
+    assert_eq!(
+        send(
+            route_path.clone(),
+            Method::GET,
+            format!("demo:CUSTOMS_BUYER:{user_other}:{other_org}"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (status, body) = submit(104.011, 43.02, 45).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        send(route_path, Method::GET, driver, None).await.1["assessment"],
+        Value::Null
+    );
+    let (status, rejected) = send(assess_path, Method::POST, operator, None).await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(rejected["status"], "INSUFFICIENT_EVIDENCE");
+    assert!(
+        rejected["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("OUTSIDE_PLANNED_CORRIDOR"))
+    );
 }

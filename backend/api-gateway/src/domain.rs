@@ -12,7 +12,7 @@ use mineraproof_trust_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Row, postgres::PgRow};
+use sqlx::{Acquire, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use super::{ALL_ROLES, ApiError, AppState, AuthContext, UserRole, auth, authorize, postgres};
@@ -1201,6 +1201,7 @@ pub(crate) async fn export_gate(
     )
     .bind(lot_id).bind(actor_org).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?
     .ok_or_else(|| ApiError::forbidden("CONTRACT_PARTY_MISMATCH"))?;
+    let is_block = request.decision == "BLOCK";
     let row = sqlx::query(
         r#"select l.latest_revision,l.effective_revision,l.status::text,
                   r.jcs_sha256::text as revision_sha256,r.lab_pdf_sha256::text as assay_sha256,
@@ -1211,6 +1212,7 @@ pub(crate) async fn export_gate(
                     join public.lot_revisions issued
                       on issued.lot_id=a.lot_id and issued.rev_num=a.rev_num
                     where a.lot_id=l.id and issued.rev_num<=r.rev_num
+                      and ($2::bool or a.custody_acceptance_seq is not null)
                       and issued.lab_pdf_sha256=r.lab_pdf_sha256 and issued.lab_sig=r.lab_sig
                       and issued.state in ('ANCHORED_EFFECTIVE','SUPERSEDED')
                   ) as has_signed_assay,
@@ -1219,7 +1221,14 @@ pub(crate) async fn export_gate(
                    where m.contract_id=c.id
                      and m.milestone_code in
                        ('LOT_SEALED','GPS_TRANSIT_VERIFIED','IREC_ATTACHED','ASSAY_SIGNED')
-                     and m.status='COMPLETED') as completed_required
+                     and m.status='COMPLETED'
+                     and (m.milestone_code <> 'GPS_TRANSIT_VERIFIED' or exists (
+                       select 1 from public.gps_route_assessments a
+                       join public.gps_route_plans p on p.id=a.route_plan_id
+                       where a.assessment_sha256=m.evidence_sig_hash
+                         and p.id=l.gps_route_plan_id and p.lot_id=l.id
+                         and p.driver_user_id=l.driver_user_id and m.assigned_user_id=l.driver_user_id
+                     ))) as completed_required
            from public.lots l
            join public.lot_contracts c on c.lot_id=l.id
            join public.lot_revisions r
@@ -1227,6 +1236,7 @@ pub(crate) async fn export_gate(
            where l.id=$1"#,
     )
     .bind(lot_id)
+    .bind(is_block)
     .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?
@@ -1259,21 +1269,24 @@ pub(crate) async fn export_gate(
     {
         return Err(ApiError::conflict("EXPORT_REVIEW_STALE"));
     }
-    if status != "ANCHORED_EFFECTIVE"
+    let accepts_decision = status == "ANCHORED_EFFECTIVE" || (is_block && status == "DISPUTED");
+    // A verified report may need to be blocked precisely because its GPS,
+    // energy or custody evidence is now disputed. Only positive decisions
+    // require all positive export gates, not a fail-closed BLOCK.
+    if !accepts_decision
         || effective != latest
         || contract_status != "ACTIVE"
-        || !has_energy_sig
         || !has_signed_assay
         || !anchor_is_effective
-        || completed_required != 4
+        || (!is_block && (!has_energy_sig || completed_required != 4))
     {
         return Err(ApiError::conflict("LOT_NOT_VERIFIED"));
     }
-    sqlx::query(
+    let decision_id: Uuid = sqlx::query_scalar(
         r#"insert into public.export_decisions
            (lot_id,rev_num,buyer_user_id,decision,reason_code,note,buyer_sig,signature_version,
             decision_revision_sha256,decision_assay_sha256)
-           values ($1,$2,$3,$4,$5,$6,$7,2,$8,$9)"#,
+           values ($1,$2,$3,$4,$5,$6,$7,2,$8,$9) returning id"#,
     )
     .bind(lot_id)
     .bind(effective)
@@ -1284,7 +1297,7 @@ pub(crate) async fn export_gate(
     .bind(&request.buyer_sig)
     .bind(&request.expected_revision_sha256)
     .bind(&request.expected_assay_sha256)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
     let next_status = match request.decision.as_str() {
@@ -1292,6 +1305,45 @@ pub(crate) async fn export_gate(
         "HOLD" => "DISPUTED",
         _ => "VOIDED",
     };
+    let payload_hash = sha256_hex(&canonicalize(&signature_payload).map_err(ApiError::internal)?);
+    let mut revocation_anchor_status: Option<String> = None;
+    if is_block {
+        // Use the opaque decision UUID to salt the commitment, so short reason
+        // codes aren't disclosed for dictionary lookup on the public chain.
+        let reason_commitment = sha256_hex(
+            &canonicalize(&json!({
+                "purpose":"MINERAPROOF_CHAIN_VOID_V1",
+                "decision_id":decision_id,
+                "signed_payload_sha256":payload_hash,
+            }))
+            .map_err(ApiError::internal)?,
+        );
+        revocation_anchor_status = Some(
+            sqlx::query_scalar(
+                r#"insert into public.chain_revocations(lot_id,rev_num,decision_id,reason_sha256)
+                   values ($1,$2,$3,$4) returning status"#,
+            )
+            .bind(lot_id)
+            .bind(effective)
+            .bind(decision_id)
+            .bind(reason_commitment)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?,
+        );
+        let revoked = sqlx::query(
+            r#"update public.lot_revisions set state='REVOKED'
+               where lot_id=$1 and rev_num=$2 and state='ANCHORED_EFFECTIVE'"#,
+        )
+        .bind(lot_id)
+        .bind(effective)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+        if revoked.rows_affected() != 1 {
+            return Err(ApiError::conflict("EXPORT_REVIEW_STALE"));
+        }
+    }
     sqlx::query("update public.lots set status=cast($2 as public.lot_status) where id=$1")
         .bind(lot_id)
         .bind(next_status)
@@ -1310,10 +1362,31 @@ pub(crate) async fn export_gate(
         .await
         .map_err(ApiError::internal)?;
     }
-    if request.decision == "BLOCK" {
-        postgres::enqueue_escalation(&mut tx, &state.config, lot_id, "EXPORT_GATE_BLOCK").await?;
+    if is_block {
+        // Transport/notification readiness must not keep an invalid passport
+        // live. Isolate alert outbox writes, and audit failures for operators.
+        let mut alerts = tx.begin().await.map_err(ApiError::internal)?;
+        if postgres::enqueue_escalation(&mut alerts, &state.config, lot_id, "EXPORT_GATE_BLOCK")
+            .await
+            .is_ok()
+        {
+            alerts.commit().await.map_err(ApiError::internal)?;
+        } else {
+            alerts.rollback().await.map_err(ApiError::internal)?;
+            postgres::append_audit(
+                &mut tx,
+                actor_id,
+                auth.role,
+                "EXPORT_BLOCK_ALERT_QUEUE_FAILED",
+                Some(lot_id),
+                Some(effective),
+                "WEB_PORTAL",
+                &payload_hash,
+                true,
+            )
+            .await?;
+        }
     }
-    let payload_hash = sha256_hex(&canonicalize(&signature_payload).map_err(ApiError::internal)?);
     postgres::append_audit(
         &mut tx,
         actor_id,
@@ -1332,7 +1405,11 @@ pub(crate) async fn export_gate(
             .await
             .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
-    Ok(Json(json!({"status":next_status,"audit_seq":audit_seq})))
+    Ok(Json(json!({
+        "status":next_status,
+        "audit_seq":audit_seq,
+        "revocation_anchor_status": revocation_anchor_status,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1750,7 +1827,7 @@ pub(crate) async fn gps_checkpoint(
     let concession: Value = row
         .try_get("concession_geojson")
         .map_err(ApiError::internal)?;
-    let inside_corridor = point_in_geojson_polygon(request.lon, request.lat, &concession);
+    let inside_concession = point_in_geojson_polygon(request.lon, request.lat, &concession);
     let checkpoint_id = Uuid::new_v4();
     let payload_hash = sha256_hex(&canonicalize(&payload).map_err(ApiError::internal)?);
     let inserted = sqlx::query_scalar::<_, Uuid>(
@@ -1768,7 +1845,7 @@ pub(crate) async fn gps_checkpoint(
     .bind(request.lon)
     .bind(request.accuracy_m)
     .bind(recorded_at)
-    .bind(inside_corridor)
+    .bind(inside_concession)
     .bind(&request.device_sig)
     .bind(&payload_hash)
     .fetch_optional(&mut *tx)
@@ -1776,7 +1853,7 @@ pub(crate) async fn gps_checkpoint(
     .map_err(ApiError::internal)?;
     if inserted.is_none() {
         let previous = sqlx::query(
-            "select id, inside_corridor from public.gps_checkpoints where lot_id=$1 and driver_user_id=$2 and payload_sha256=$3",
+            "select id, inside_corridor as inside_concession from public.gps_checkpoints where lot_id=$1 and driver_user_id=$2 and payload_sha256=$3",
         )
         .bind(lot_id)
         .bind(actor_id)
@@ -1786,16 +1863,17 @@ pub(crate) async fn gps_checkpoint(
         .map_err(ApiError::internal)?;
         let previous_id: Uuid = previous.try_get("id").map_err(ApiError::internal)?;
         let previous_inside: Option<bool> = previous
-            .try_get("inside_corridor")
+            .try_get("inside_concession")
             .map_err(ApiError::internal)?;
         tx.commit().await.map_err(ApiError::internal)?;
         return Ok((
             StatusCode::OK,
-            Json(json!({"checkpoint_id":previous_id,"inside_corridor":previous_inside})),
+            Json(json!({"checkpoint_id":previous_id,"inside_concession":previous_inside})),
         ));
     }
-    // A point inside the concession is location evidence, not proof of transit.
-    // Do not complete the GPS export milestone from this observation alone.
+    // A new in-window point may contradict a completed assessment. Invalidate
+    // within the same transaction, but don't invalidate a byte-identical retry.
+    super::gps::invalidate_if_late(&mut tx, lot_id, actor_id, recorded_at).await?;
     postgres::append_audit(
         &mut tx,
         actor_id,
@@ -1811,7 +1889,7 @@ pub(crate) async fn gps_checkpoint(
     tx.commit().await.map_err(ApiError::internal)?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({"checkpoint_id":checkpoint_id,"inside_corridor":inside_corridor})),
+        Json(json!({"checkpoint_id":checkpoint_id,"inside_concession":inside_concession})),
     ))
 }
 
@@ -1847,7 +1925,24 @@ pub(crate) async fn assign_driver(
     if !valid_driver {
         return Err(ApiError::unprocessable("INVALID_DRIVER"));
     }
-    let updated = sqlx::query("update public.lots set driver_user_id=$3 where id=$1 and org_id=$2")
+    let previous = sqlx::query_scalar::<_, Option<Uuid>>(
+        "select driver_user_id from public.lots where id=$1 and org_id=$2 for update",
+    )
+    .bind(lot_id)
+    .bind(org_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::forbidden("LOT_NOT_OWNED"))?;
+    if let Some(previous_driver) = previous.filter(|old| *old != request.driver_user_id) {
+        super::custody::assert_driver_reassignment_safe(&mut tx, lot_id, previous_driver).await?;
+    }
+    let updated = sqlx::query(
+        "update public.lots
+         set driver_user_id=$3,
+             gps_route_plan_id=case when driver_user_id is distinct from $3 then null else gps_route_plan_id end
+         where id=$1 and org_id=$2",
+    )
         .bind(lot_id)
         .bind(org_id)
         .bind(request.driver_user_id)
@@ -1856,6 +1951,19 @@ pub(crate) async fn assign_driver(
         .map_err(ApiError::internal)?;
     if updated.rows_affected() != 1 {
         return Err(ApiError::forbidden("LOT_NOT_OWNED"));
+    }
+    if previous != Some(request.driver_user_id) {
+        super::gps::reset_completed(&mut tx, lot_id).await?;
+        sqlx::query(
+            "update public.contract_milestones
+                     set assigned_user_id=$2
+                     where lot_id=$1 and milestone_code='GPS_TRANSIT_VERIFIED'",
+        )
+        .bind(lot_id)
+        .bind(request.driver_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     }
     let payload_hash = sha256_hex(&canonicalize(&payload).map_err(ApiError::internal)?);
     postgres::append_audit(

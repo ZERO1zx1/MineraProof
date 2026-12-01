@@ -29,8 +29,10 @@ use tower_http::{
 use uuid::Uuid;
 
 mod auth;
+mod custody;
 mod domain;
 mod geojson;
+mod gps;
 mod notifications;
 mod ntag;
 mod postgres;
@@ -173,6 +175,12 @@ pub(crate) struct PublicPassportDto {
     lab_pdf_sha256: Option<String>,
     irec_cert_id: Option<String>,
     anchor_tx_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_anchor_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_tx_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_chain_id: Option<i64>,
     concession_geo_json: Value,
     completed_milestones: u32,
     total_milestones: u32,
@@ -189,6 +197,9 @@ impl From<&LotRecord> for PublicPassportDto {
             lab_pdf_sha256: lot.lab_pdf_sha256.clone(),
             irec_cert_id: lot.irec_cert_id.clone(),
             anchor_tx_hash: lot.anchor_tx_hash.clone(),
+            revocation_anchor_status: None,
+            revocation_tx_hash: None,
+            revocation_chain_id: None,
             concession_geo_json: lot.concession_geojson.clone(),
             completed_milestones: lot.completed_milestones,
             total_milestones: lot.total_milestones,
@@ -309,6 +320,8 @@ pub fn app(state: AppState) -> Router {
         ]);
 
     Router::new()
+        .merge(custody::routes())
+        .merge(gps::routes())
         .route("/healthz", get(health))
         .route("/api/v1/demo/reports/{sample}", get(demo_report))
         .route("/readyz", get(ready))

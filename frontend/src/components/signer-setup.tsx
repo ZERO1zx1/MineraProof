@@ -8,28 +8,28 @@ import {
 
 export function SignerSetup({ compact = false }: { compact?: boolean }) {
   const [info, setInfo] = useState<BrowserSignerInfo | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(false);
+  const [copyNotice, setCopyNotice] = useState("");
   useEffect(() => {
+    let active = true;
     ensureBrowserSigner()
-      .then(setInfo)
-      .catch((cause) =>
-        setError(cause instanceof Error ? cause.message : "KEY_SETUP_FAILED"),
-      );
+      .then((key) => { if (active) setInfo(key); })
+      .catch(() => { if (active) setError(true); });
+    return () => { active = false; };
   }, []);
   return (
     <section className={compact ? "data-card form-stack" : "panel form-stack"}>
-      <span className="eyebrow">DEVICE SIGNER</span>
-      <strong>
-        {info ? "Төхөөрөмжийн түлхүүр бэлэн" : "Ed25519 түлхүүр үүсгэж байна…"}
+      <span className="eyebrow">ГАРЫН ҮСЭГ</span>
+      <strong role="status">
+        {error ? "Төхөөрөмжийн түлхүүрийг нээж чадсангүй" : info ? "Төхөөрөмжийн түлхүүр бэлэн" : "Төхөөрөмжийн түлхүүрийг шалгаж байна…"}
       </strong>
       <p className="muted">
-        Private key нь browser-ийн IndexedDB дотор non-extractable CryptoKey
-        хэлбэрээр хадгалагдана.
+        Нууц түлхүүр энэ хөтөчөөс гарахгүй. Үйлдэл батлахын тулд ил түлхүүрээ админаар бүртгүүлнэ. Өөр хэрэглэгчээр нэвтрэхдээ тусдаа хөтчийн профайл ашиглаарай.
       </p>
       {info && (
         <>
           <div className="field">
-            <label htmlFor="device-pubkey">Public key</label>
+            <label htmlFor="device-pubkey">Ил түлхүүр</label>
             <input
               id="device-pubkey"
               className="mono"
@@ -41,15 +41,23 @@ export function SignerSetup({ compact = false }: { compact?: boolean }) {
             <button
               type="button"
               className="button secondary"
-              onClick={() => navigator.clipboard.writeText(info.publicKey)}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(info.publicKey);
+                  setCopyNotice("Ил түлхүүрийг хууллаа.");
+                } catch {
+                  setCopyNotice("Автоматаар хуулж чадсангүй. Талбар дээрх ил түлхүүрийг гараар хуулна уу.");
+                }
+              }}
             >
-              Public key хуулах
+              Ил түлхүүр хуулах
             </button>
             <code>{info.deviceId}</code>
           </div>
+          {copyNotice && <p role="status">{copyNotice}</p>}
         </>
       )}
-      {error && <div className="banner warning">{error}</div>}
+      {error && <p className="banner warning" role="alert">HTTPS холболттой, Ed25519 дэмждэг хөтчөөр нээнэ үү. Түлхүүрийг сэргээх шаардлагатай бол админд хандана уу.</p>}
     </section>
   );
 }

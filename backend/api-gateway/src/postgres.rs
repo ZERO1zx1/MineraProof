@@ -112,7 +112,14 @@ pub(crate) async fn public_passport(
     pool: &PgPool,
     code_or_license: &str,
 ) -> Result<PublicPassportDto, ApiError> {
-    let lot = fetch_lot(pool, None, Some(code_or_license)).await?;
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    // Use one snapshot so the public passport cannot report a pre-void status
+    // with post-void evidence (or vice versa) during a concurrent BLOCK.
+    sqlx::query("set transaction isolation level repeatable read read only")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let lot = fetch_lot(&mut *tx, None, Some(code_or_license)).await?;
     let mut passport = PublicPassportDto::from(&lot);
     let backed_by_signed_report: bool = sqlx::query_scalar(
         r#"select exists(
@@ -125,10 +132,31 @@ pub(crate) async fn public_passport(
                  and issued.state in ('ANCHORED_EFFECTIVE','SUPERSEDED')
            )"#,
     ).bind(lot.id).bind(i32::try_from(lot.effective_revision).map_err(ApiError::internal)?)
-    .fetch_one(pool).await.map_err(ApiError::internal)?;
+    .fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
     if !backed_by_signed_report {
         passport.lab_pdf_sha256 = None;
     }
+    if let Some(revocation) =
+        sqlx::query("select status,tx_hash,chain_id from public.chain_revocations where lot_id=$1")
+            .bind(lot.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?
+    {
+        let status: String = revocation.try_get("status").map_err(ApiError::internal)?;
+        // A void intent is immediately effective locally, irrespective of the
+        // status of the chain or the confirmation worker.
+        passport.status = "VOIDED".to_owned();
+        passport.lab_pdf_sha256 = None;
+        if status == "CONFIRMED" {
+            passport.revocation_tx_hash =
+                revocation.try_get("tx_hash").map_err(ApiError::internal)?;
+            passport.revocation_chain_id =
+                revocation.try_get("chain_id").map_err(ApiError::internal)?;
+        }
+        passport.revocation_anchor_status = Some(status);
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
     Ok(passport)
 }
 
@@ -284,8 +312,8 @@ pub(crate) async fn assert_milestone_assignment(
     Ok(())
 }
 
-async fn fetch_lot(
-    pool: &PgPool,
+async fn fetch_lot<'e, E: sqlx::Executor<'e, Database = Postgres>>(
+    connection: E,
     id: Option<Uuid>,
     code_or_license: Option<&str>,
 ) -> Result<LotRecord, ApiError> {
@@ -315,7 +343,7 @@ async fn fetch_lot(
     )
     .bind(id)
     .bind(code_or_license)
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
@@ -905,7 +933,7 @@ pub(crate) async fn append_domain_revision(
     if matches!(lot_status.as_str(), "VOIDED" | "DISPUTED") {
         return Err(ApiError::conflict("LOT_NOT_OPEN_TO_REVISIONS"));
     }
-    let evidence_milestone = if let Some(evidence) = assay {
+    let (evidence_milestone, custody_acceptance_seq) = if let Some(evidence) = assay {
         // Serialize against reassignment and keep consuming the draft, adding
         // the revision, report linkage, and the audit event atomic.
         let milestone = sqlx::query_scalar::<_, Uuid>(
@@ -915,6 +943,9 @@ pub(crate) async fn append_domain_revision(
         )
         .bind(lot_id).bind(actor_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::forbidden("MILESTONE_NOT_ASSIGNED"))?;
+        let accepted =
+            super::custody::assert_received_for_assay(&mut tx, lot_id, &evidence.sample, actor_id)
+                .await?;
         let prior = sqlx::query_as::<_, (String, String)>(
             "select sample_code,report_no from public.lot_assay_reports where lot_id=$1 order by rev_num desc limit 1",
         )
@@ -960,9 +991,9 @@ pub(crate) async fn append_domain_revision(
         if changed.rows_affected() != 1 {
             return Err(ApiError::conflict("ASSAY_DRAFT_MISSING_OR_CONSUMED"));
         }
-        Some(milestone)
+        (Some(milestone), Some(accepted))
     } else {
-        None
+        (None, None)
     };
     let org_id: Uuid = lot.try_get("org_id").map_err(ApiError::internal)?;
     let previous_hash: String = lot.try_get("curr_hash").map_err(ApiError::internal)?;
@@ -1025,11 +1056,19 @@ pub(crate) async fn append_domain_revision(
     .await?;
     if let Some(evidence) = assay {
         sqlx::query(
-            r#"insert into public.lot_assay_reports(lot_id,rev_num,sample_code,report_no,supersedes_report_no)
-               values($1,$2,$3,$4,$5)"#,
-        ).bind(lot_id).bind(new_revision).bind(&evidence.sample)
-        .bind(&evidence.report).bind(&evidence.replaces)
-        .execute(&mut *tx).await.map_err(ApiError::internal)?;
+            r#"insert into public.lot_assay_reports
+               (lot_id,rev_num,sample_code,report_no,supersedes_report_no,custody_acceptance_seq)
+               values($1,$2,$3,$4,$5,$6)"#,
+        )
+        .bind(lot_id)
+        .bind(new_revision)
+        .bind(&evidence.sample)
+        .bind(&evidence.report)
+        .bind(&evidence.replaces)
+        .bind(custody_acceptance_seq)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
     }
     sqlx::query(
         "update public.lots set latest_revision=$2,curr_hash=$3,status='QUEUED_FOR_ANCHOR' where id=$1",

@@ -5,12 +5,16 @@ import {
   FormEvent,
   InputHTMLAttributes,
   ReactNode,
+  useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
+import { GpsRouteWorkbench } from "@/components/gps-route-workbench";
 import { DriverTrack } from "@/components/driver-track";
 import { AssayWorkbench } from "@/components/assay-workbench";
+import { SampleCustody } from "@/components/sample-custody";
 import { SignerSetup } from "@/components/signer-setup";
 import { signPayload } from "@/lib/browser-signer";
 import { canonicalBytes, sha256, toHex } from "@/lib/crypto-jcs";
@@ -41,6 +45,15 @@ const portalData = {
 
 type Role = keyof typeof portalData;
 type Runner = (path: string, init?: RequestInit) => Promise<unknown>;
+type Guard = (handler: (event: FormEvent<HTMLFormElement>) => Promise<unknown>) => (event: FormEvent<HTMLFormElement>) => Promise<void>;
+const actions: Record<Role, string> = {
+  MINE_OPERATOR: "Ачилт үүсгэж, гэрээ болон ажлын хариуцагчдыг тохируулна.",
+  DRIVER: "Оноосон ачилтын замын мэдээлэл болон дээж хүлээлцэх бүртгэлийг харна.",
+  ENERGY_PROVIDER: "Оноосон ачилтад эрчим хүчний баримт хавсаргана.",
+  LAB_AUDITOR: "Дээж хүлээн авч, лабораторийн тайланг хянаж батална.",
+  CUSTOMS_BUYER: "Гэрээний нөхцөл, тайлангийн хувилбар болон экспортын шийдвэрийг хянана.",
+  SECURITY_ADMIN: "Байгууллага, хэрэглэгч ба түлхүүрийг удирдаж, бүртгэлийг шалгана.",
+};
 type LotSummary = {
   id: string;
   lot_code: string;
@@ -50,16 +63,20 @@ type LotSummary = {
   effective_revision: number;
 };
 
-export function RolePortal({ role }: { role: Role }) {
+export function RolePortal({ role, userId }: { role: Role; userId?: string }) {
   const data = portalData[role];
   const [lotId, setLotId] = useState("");
   const [result, setResult] = useState<unknown>(null);
   const [lots, setLots] = useState<LotSummary[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const [lotPhase, setLotPhase] = useState<"loading" | "ready" | "error">("loading");
+  const guardLock = useRef(false);
+  const busy = running || preparing;
   const router = useRouter();
 
   async function run(path: string, init: RequestInit = {}) {
-    setBusy(true);
+    setRunning(true);
     try {
       const response = await fetch(`/api/backend/${path}`, {
         ...init,
@@ -81,42 +98,65 @@ export function RolePortal({ role }: { role: Role }) {
       });
       return null;
     } finally {
-      setBusy(false);
+      setRunning(false);
     }
   }
 
-  async function loadLots() {
-    const body = await run("lots");
-    if (
-      body &&
-      typeof body === "object" &&
-      "items" in body &&
-      Array.isArray(body.items)
-    )
-      setLots(body.items as LotSummary[]);
+  const guard: Guard = (handler) => async (event) => {
+    event.preventDefault();
+    if (guardLock.current || busy) return;
+    guardLock.current = true;
+    setPreparing(true);
+    try {
+      await handler(event);
+    } catch (cause) {
+      setResult({ code: cause instanceof Error ? cause.message : "ACTION_PREPARATION_FAILED" });
+    } finally {
+      setPreparing(false);
+      guardLock.current = false;
+    }
+  };
+
+  const loadLots = useCallback(async (signal?: AbortSignal) => {
+    setLotPhase("loading");
+    try {
+      const response = await fetch("/api/backend/lots", { cache: "no-store", signal });
+      if (signal?.aborted) return;
+      if (response.status === 401) { router.push("/login"); return; }
+      if (!response.ok) throw new Error("LOTS_UNAVAILABLE");
+      const body = await response.json() as { items?: LotSummary[] };
+      if (signal?.aborted) return;
+      if (!Array.isArray(body.items)) throw new Error("LOTS_UNAVAILABLE");
+      const currentLots = body.items;
+      setLots(currentLots);
+      setLotId((current) => currentLots.some(({ id }) => id === current) ? current : "");
+      setLotPhase("ready");
+    } catch {
+      if (!signal?.aborted) setLotPhase("error");
+    }
+  }, [router]);
+
+  function selectCreatedLot(lot: LotSummary) {
+    setLots((current) => [lot, ...current.filter(({ id }) => id !== lot.id)]);
+    setLotId(lot.id);
+    setLotPhase("ready");
   }
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/backend/lots", { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        if (response.status === 401) {
-          router.push("/login");
-          return null;
-        }
-        if (!response.ok) return null;
-        return response.json() as Promise<{ items?: LotSummary[] }>;
-      })
-      .then((body) => {
-        if (body?.items) setLots(body.items);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [router]);
+    const start = window.setTimeout(() => void loadLots(controller.signal), 0);
+    return () => { window.clearTimeout(start); controller.abort(); };
+  }, [loadLots]);
 
   async function logout() {
-    await fetch("/api/session/logout", { method: "POST" });
-    router.push("/login");
+    try {
+      const response = await fetch("/api/session/logout", { method: "POST" });
+      if (!response.ok) throw new Error("LOGOUT_FAILED");
+      router.replace("/login");
+      router.refresh();
+    } catch {
+      setResult({ code: "LOGOUT_FAILED" });
+    }
   }
 
   return (
@@ -124,22 +164,19 @@ export function RolePortal({ role }: { role: Role }) {
       <header className="page-header">
         <span className="eyebrow">{role}</span>
         <h1>{data.title}</h1>
-        <p className="mono">{data.scope}</p>
+        <p>{actions[role]}</p>
       </header>
-      <div className="banner warning">
-        Authorization, role projection, signature verification, RLS-г backend
-        endpoint бүр дээр дахин шалгана.
-      </div>
       <SignerSetup compact />
-      <section className="panel form-stack" aria-label="Lot context">
+      <section className="panel form-stack" aria-label="Ачилт сонгох">
         <div className="field">
-          <label htmlFor="active-lot">Идэвхтэй багц</label>
+          <label htmlFor="active-lot">Идэвхтэй ачилт</label>
           <select
             id="active-lot"
             value={lotId}
-            onChange={(event) => setLotId(event.target.value)}
+            disabled={busy || lotPhase === "loading"}
+            onChange={(event) => { setLotId(event.target.value); setResult(null); }}
           >
-            <option value="">Багц сонгоно уу</option>
+            <option value="">Ачилт сонгоно уу</option>
             {lots.map((lot) => (
               <option value={lot.id} key={lot.id}>
                 {lot.lot_code} · {lot.status} · rev {lot.effective_revision}/
@@ -148,11 +185,14 @@ export function RolePortal({ role }: { role: Role }) {
             ))}
           </select>
         </div>
+        {lotPhase === "loading" && <p role="status">Ачилтын жагсаалт уншиж байна…</p>}
+        {lotPhase === "error" && <p className="banner warning" role="alert">Ачилтын жагсаалтыг уншиж чадсангүй. Жагсаалтаа шинэчилнэ үү.</p>}
+        {lotPhase === "ready" && !lots.length && <p role="status">{role === "MINE_OPERATOR" ? "Ачилт бүртгэгдээгүй. Доороос шинэ ачилт үүсгэнэ үү." : "Танд харагдах ачилт одоогоор алга. Хариуцагч оноосон эсэхийг шалгана уу."}</p>}
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <button
             className="button secondary"
-            disabled={busy}
-            onClick={loadLots}
+            disabled={busy || lotPhase === "loading"}
+            onClick={() => void loadLots()}
           >
             Жагсаалт шинэчлэх
           </button>
@@ -161,32 +201,39 @@ export function RolePortal({ role }: { role: Role }) {
             disabled={!lotId || busy}
             onClick={() => run(`lots/${lotId}`)}
           >
-            Lot унших
+            Ачилт харах
           </button>
           <button
             className="button secondary"
             disabled={!lotId || busy}
             onClick={() => run(`lots/${lotId}/contract`)}
           >
-            Contract унших
+            Гэрээ харах
           </button>
           <button
             className="button secondary"
             disabled={!lotId || busy}
             onClick={() => run(`lots/${lotId}/messages`)}
           >
-            Messages
+            Зурвасууд
           </button>
         </div>
       </section>
       {!!lotId && (role === "MINE_OPERATOR" || role === "DRIVER") && (
-        <DriverTrack key={lotId} lotId={lotId} />
+        <section key={lotId} className="form-stack" aria-label="Ачилтын маршрут">
+          <GpsRouteWorkbench lotId={lotId} isOperator={role === "MINE_OPERATOR"} run={run} busy={busy} />
+          <DriverTrack lotId={lotId} />
+        </section>
+      )}
+      {userId && lotId && (role === "MINE_OPERATOR" || role === "DRIVER" || role === "LAB_AUDITOR") && (
+        <SampleCustody key={lotId} lotId={lotId} userId={userId} role={role} run={run} busy={busy} />
       )}
       <div className="data-grid" style={{ marginTop: 20 }}>
         {role === "MINE_OPERATOR" && (
           <MineWorkbench
             lotId={lotId}
-            setLotId={setLotId}
+            selectCreatedLot={selectCreatedLot}
+            guard={guard}
             run={run}
             busy={busy}
           />
@@ -195,13 +242,13 @@ export function RolePortal({ role }: { role: Role }) {
           <DriverWorkbench lotId={lotId} run={run} busy={busy} />
         )}
         {role === "ENERGY_PROVIDER" && (
-          <EnergyWorkbench lotId={lotId} run={run} busy={busy} />
+          <EnergyWorkbench lotId={lotId} run={run} busy={busy} guard={guard} />
         )}
         {role === "LAB_AUDITOR" && (
           <AssayWorkbench key={lotId} lotId={lotId} run={run} busy={busy} />
         )}
         {role === "CUSTOMS_BUYER" && (
-          <BuyerWorkbench key={lotId} lotId={lotId} run={run} busy={busy} />
+          <BuyerWorkbench key={lotId} lotId={lotId} run={run} busy={busy} guard={guard} />
         )}
         {["MINE_OPERATOR", "LAB_AUDITOR", "CUSTOMS_BUYER"].includes(role) && (
           <Card title="Нийцлийн лавлах">
@@ -219,20 +266,20 @@ export function RolePortal({ role }: { role: Role }) {
             </form>
           </Card>
         )}
-        {role === "SECURITY_ADMIN" && <AdminWorkbench run={run} busy={busy} />}
+        {role === "SECURITY_ADMIN" && <AdminWorkbench run={run} busy={busy} guard={guard} />}
       </div>
       <section className="panel" style={{ marginTop: 20 }}>
         <span className="eyebrow">ҮЙЛДЛИЙН ХАРИУ</span>
-        <HumanResult result={result} />
+        {busy ? <p role="status">Үйлдлийг боловсруулж байна…</p> : <HumanResult result={result} />}
       </section>
       <div
         style={{ marginTop: 24, display: "flex", gap: 10, flexWrap: "wrap" }}
       >
         <Link className="button secondary" href="/verify">
-          PDF verifier
+          PDF шалгах
         </Link>
         <Link className="button secondary" href="/">
-          Public portal
+          Нийтийн нүүр
         </Link>
         <button className="button secondary" onClick={logout}>
           Гарах
@@ -279,7 +326,7 @@ function HumanResult({ result }: { result: unknown }) {
   return (
     <div className="form-stack" role="status">
       <div className={`banner ${code ? "warning" : "success"}`}>
-        {code ? `Алдаа: ${humanLabel(code)}` : "Амжилттай боловсрууллаа"}
+        {code ? resultError(code) : "Амжилттай боловсрууллаа"}
       </div>
       {items ? (
         <div className="form-stack">
@@ -330,6 +377,19 @@ function ResultRecord({ value }: { value: unknown }) {
   );
 }
 
+function resultError(code: string) {
+  const messages: Record<string, string> = {
+    SIGNING_KEY_NOT_INITIALIZED: "Гарын үсгийн түлхүүр бэлэн биш байна. Төхөөрөмжийн түлхүүрээ шалгана уу.",
+    SIGNATURE_INVALID: "Гарын үсэг бүртгэлтэй түлхүүртэй таарахгүй байна.",
+    INVALID_CONCESSION_GEOJSON: "Тусгай зөвшөөрлийн талбайн GeoJSON буруу байна.",
+    INVALID_CONTRACT_TERMS_JSON: "Гэрээний нөхцөл зөв JSON биш байна.",
+    LOGOUT_FAILED: "Гарч чадсангүй. Дахин оролдоно уу.",
+    API_UPSTREAM_UNAVAILABLE: "Сервертэй холбогдсонгүй. Түр хүлээгээд дахин оролдоно уу.",
+    CONTRACT_NOT_FOUND: "Энэ ачилтад гэрээ бүртгээгүй байна.",
+  };
+  return messages[code] ?? `Үйлдэл амжилтгүй (${code}).`;
+}
+
 function humanLabel(value: string) {
   return value
     .replaceAll("_", " ")
@@ -344,12 +404,14 @@ function humanValue(value: unknown) {
 
 function MineWorkbench({
   lotId,
-  setLotId,
+  selectCreatedLot,
+  guard,
   run,
   busy,
 }: {
   lotId: string;
-  setLotId: (value: string) => void;
+  selectCreatedLot: (lot: LotSummary) => void;
+  guard: Guard;
   run: Runner;
   busy: boolean;
 }) {
@@ -387,8 +449,8 @@ function MineWorkbench({
         { "idempotency-key": crypto.randomUUID() },
       ),
     );
-    if (result && typeof result === "object" && "lot_id" in result)
-      setLotId(String(result.lot_id));
+    if (result && typeof result === "object" && "lot_id" in result && typeof result.lot_id === "string")
+      selectCreatedLot({ id: result.lot_id, lot_code: lotCode, mv_license: mvLicense, status: "QUEUED_FOR_ANCHOR", effective_revision: 0, latest_revision: 0 });
   }
   async function contract(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -461,7 +523,7 @@ function MineWorkbench({
   return (
     <>
       <Card title="Шинэ багц">
-        <form className="form-stack" onSubmit={create}>
+        <form className="form-stack" onSubmit={guard(create)}>
           <Field
             name="lot_code"
             label="Lot code"
@@ -497,7 +559,7 @@ function MineWorkbench({
         </form>
       </Card>
       <Card title="Гэрээ">
-        <form className="form-stack" onSubmit={contract}>
+        <form className="form-stack" onSubmit={guard(contract)}>
           <Field name="contract_ref_code" label="Contract ref" />
           <Field name="buyer_org_id" label="Buyer org UUID" />
           <div className="field">
@@ -521,7 +583,7 @@ function MineWorkbench({
         </form>
       </Card>
       <Card title="Нотлох баримт хариуцах хүн">
-        <form className="form-stack" onSubmit={assignEvidence}>
+        <form className="form-stack" onSubmit={guard(assignEvidence)}>
           <label htmlFor="milestone-code">Баримтын төрөл</label>
           <select id="milestone-code" name="milestone_code">
             <option value="ASSAY_SIGNED">Лабораторийн тайлан</option>
@@ -532,7 +594,7 @@ function MineWorkbench({
         </form>
       </Card>
       <Card title="Жолооч оноох">
-        <form className="form-stack" onSubmit={assign}>
+        <form className="form-stack" onSubmit={guard(assign)}>
           <Field name="driver_user_id" label="Driver user UUID" />
           <button className="button primary" disabled={!lotId || busy}>
             Гарын үсэг зурж оноох
@@ -590,10 +652,12 @@ function EnergyWorkbench({
   lotId,
   run,
   busy,
+  guard,
 }: {
   lotId: string;
   run: Runner;
   busy: boolean;
+  guard: Guard;
 }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -617,7 +681,7 @@ function EnergyWorkbench({
   }
   return (
     <Card title="I-REC attachment">
-      <form className="form-stack" onSubmit={submit}>
+      <form className="form-stack" onSubmit={guard(submit)}>
         <Field name="irec_cert_id" label="I-REC certificate" />
         <Field
           name="mwh_redeemed"
@@ -647,18 +711,31 @@ function BuyerWorkbench({
   lotId,
   run,
   busy,
+  guard,
 }: {
   lotId: string;
   run: Runner;
   busy: boolean;
+  guard: Guard;
 }) {
   type Review = { effective_revision: number; revision_sha256: string; assay_sha256: string; status: string };
+  type Contract = {
+    contract_ref_code: string;
+    buyer_org_id: string;
+    terms_jcs_sha256: string;
+    status: string;
+    terms: Record<string, unknown>;
+  };
+  const [contract, setContract] = useState<Contract | null>(null);
+  const [contractError, setContractError] = useState("");
   const [review, setReview] = useState<Review | null>(null);
   const [gateError, setGateError] = useState("");
+  const [gateNotice, setGateNotice] = useState("");
   const [signingGate, setSigningGate] = useState(false);
   async function loadReview() {
     setReview(null);
     setGateError("");
+    setGateNotice("");
     const value = await run(`lots/${lotId}/export-gate`);
     if (!value || typeof value !== "object") return;
     const candidate = value as Partial<Review>;
@@ -687,6 +764,7 @@ function BuyerWorkbench({
     };
     setSigningGate(true);
     setGateError("");
+    setGateNotice("");
     try {
       const response = await run(`lots/${lotId}/export-gate`, jsonRequest({
         ...payload,
@@ -694,40 +772,85 @@ function BuyerWorkbench({
       }));
       setReview(null);
       if (!response) setGateError("Шийдвэр батлагдаагүй. Доорх үр дүнг шалгаад, хувилбарыг дахин уншина уу.");
+      else if (payload.decision === "BLOCK") {
+        const queued = (response as { revocation_anchor_status?: string }).revocation_anchor_status === "QUEUED";
+        setGateNotice(queued
+          ? "Паспорт бүртгэлд хүчингүй болсон. Блокчэйний баталгааг хүлээж байна."
+          : "Хориглосон шийдвэр бүртгэгдсэн. Блокчэйний баталгааг нийтийн паспортоос тусад нь шалгана уу.");
+      }
     } catch {
       setGateError("Гарын үсэг үүсгэж чадсангүй. Энэ хөтөчийн түлхүүрээ шалгана уу.");
     } finally {
       setSigningGate(false);
     }
   }
+  async function loadContract() {
+    setContract(null);
+    setContractError("");
+    const value = await run(`lots/${lotId}/contract`);
+    const row = value as Partial<Contract> | null;
+    if (!row || typeof row.contract_ref_code !== "string" || typeof row.buyer_org_id !== "string" ||
+        typeof row.terms_jcs_sha256 !== "string" || !row.terms || typeof row.terms !== "object" ||
+        Array.isArray(row.terms)) {
+      setContractError("Хянах гэрээний нөхцөлийг уншиж чадсангүй. Ачилтаа шалгаад дахин оролдоно уу.");
+      return;
+    }
+    setContract(row as Contract);
+  }
   async function signContract(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const contract = await run(`lots/${lotId}/contract`);
-    if (!contract || typeof contract !== "object") return;
-    const row = contract as Record<string, unknown>;
+    if (!contract || contract.status !== "DRAFT") return;
     const payload = {
       lot_id: lotId,
-      contract_ref_code: row.contract_ref_code,
-      buyer_org_id: row.buyer_org_id,
-      terms_jcs_sha256: row.terms_jcs_sha256,
+      contract_ref_code: contract.contract_ref_code,
+      buyer_org_id: contract.buyer_org_id,
+      terms_jcs_sha256: contract.terms_jcs_sha256,
     };
-    await run(
+    const signed = await run(
       `lots/${lotId}/contract/buyer-sign`,
       jsonRequest({ buyer_sig: await signPayload(payload) }),
     );
+    if (signed) setContract({ ...contract, status: "ACTIVE" });
+    else {
+      setContract(null);
+      setContractError("Гэрээг баталж чадсангүй. Дахин нээж нөхцөлийг шалгана уу.");
+    }
+  }
+  async function downloadDossier() {
+    const value = await run(`audit/export/${lotId}`);
+    if (!value || typeof value !== "object" || !("bundle" in value)) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `MineraProof-${lotId}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
   return (
     <>
-      <Card title="Гэрээг давхар батлах">
-        <form className="form-stack" onSubmit={signContract}>
-          <p className="muted">
-            Серверээс гэрээний hash ба талуудыг дахин уншиж, яг тэр payload-д
-            гарын үсэг зурна.
-          </p>
-          <button className="button primary" disabled={!lotId || busy}>
-            Гэрээг гарын үсгээр батлах
+      <Card title="Гэрээ хянаж батлах">
+        <div className="form-stack">
+          <button className="button secondary" type="button" disabled={!lotId || busy} onClick={loadContract}>
+            Гэрээний нөхцөл харах
           </button>
-        </form>
+          {contractError && <p className="banner warning" role="alert">{contractError}</p>}
+          {contract && (
+            <form className="form-stack" onSubmit={guard(signContract)}>
+              <p>Гэрээний дугаар: <strong>{contract.contract_ref_code}</strong></p>
+              <dl className="result-list">
+                {Object.entries(contract.terms).map(([key, value]) => (
+                  <div key={key}><dt>{humanLabel(key)}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd></div>
+                ))}
+              </dl>
+              {contract.status === "DRAFT" ? (
+                <>
+                  <label><input type="checkbox" required /> Гэрээний нөхцөлийг уншиж шалгасан.</label>
+                  <button className="button primary" disabled={!lotId || busy}>Гарын үсгээр батлах</button>
+                </>
+              ) : <p role="status">{contract.status === "ACTIVE" ? "Гэрээ хүчинтэй." : "Гэрээг энэ төлөвт батлах боломжгүй."}</p>}
+            </form>
+          )}
+        </div>
       </Card>
       <Card title="Экспортын шийдвэр">
         <button type="button" className="button secondary" onClick={loadReview} disabled={!lotId || busy || signingGate}>
@@ -740,37 +863,40 @@ function BuyerWorkbench({
             <dt>Бүртгэлийн SHA-256</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{review.revision_sha256}</dd>
           </dl>
         )}
+        {gateNotice && <p className="banner warning" role="status">{gateNotice}</p>}
         {gateError && <p className="banner warning" role="alert">{gateError}</p>}
-        <form className="form-stack" onSubmit={gate}>
+        <form className="form-stack" onSubmit={guard(gate)}>
           <div className="field">
-            <label htmlFor="decision">Decision</label>
-            <select id="decision" name="decision">
-              <option>APPROVE</option>
-              <option>HOLD</option>
-              <option>BLOCK</option>
+            <label htmlFor="decision">Шийдвэр</label>
+            <select id="decision" name="decision" required defaultValue="">
+              <option value="" disabled>Шийдвэр сонгоно уу</option>
+              <option value="APPROVE">Зөвшөөрөх</option>
+              <option value="HOLD">Түр хойшлуулах</option>
+              <option value="BLOCK">Хориглох</option>
             </select>
           </div>
-          <Field name="reason_code" label="Reason code" />
-          <Field name="note" label="Note" required={false} />
+          <Field name="reason_code" label="Шалтгааны код" />
+          <Field name="note" label="Тайлбар" required={false} />
           <button className="button primary" disabled={!lotId || busy || signingGate || !review}>
             Гарын үсэг зурж шийдвэрлэх
           </button>
         </form>
       </Card>
-      <Card title="Compliance dossier">
+      <Card title="Аудитын баримт">
         <button
           className="button primary"
+          type="button"
           disabled={!lotId || busy}
-          onClick={() => run(`audit/export/${lotId}`)}
+          onClick={downloadDossier}
         >
-          Deterministic bundle
+          Баримтыг JSON файлаар татах
         </button>
       </Card>
     </>
   );
 }
 
-function AdminWorkbench({ run, busy }: { run: Runner; busy: boolean }) {
+function AdminWorkbench({ run, busy, guard }: { run: Runner; busy: boolean; guard: Guard }) {
   async function createOrganization(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -945,7 +1071,7 @@ function AdminWorkbench({ run, busy }: { run: Runner; busy: boolean }) {
         </form>
       </Card>
       <Card title="DID key rotation">
-        <form className="form-stack" onSubmit={rotateKey}>
+        <form className="form-stack" onSubmit={guard(rotateKey)}>
           <Field name="org_id" label="Organization UUID" />
           <Field name="new_pubkey_ed25519" label="New Ed25519 public key" />
           <Field

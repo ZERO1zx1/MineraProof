@@ -16,10 +16,20 @@ contract CarbonPassportAnchor is AccessControlDefaultAdminRules, EIP712 {
     mapping(bytes32 => bool) public hasAnchoredLot;
     mapping(address => uint256) public nonces;
 
+    struct VoidCommitment {
+        bytes32 reasonHash;
+        uint256 blockNumber;
+    }
+    mapping(bytes32 => mapping(uint64 => VoidCommitment)) public voidCommitments;
+
     error AlreadyAnchored();
     error NonMonotonicRevision();
     error SignatureExpired();
     error UnauthorizedSigner();
+    error RevisionNotCurrent();
+    error LotVoided();
+    error InvalidVoidReason();
+    error ConflictingVoidReason();
 
     event PassportAnchored(
         bytes32 indexed lotIdHash,
@@ -99,8 +109,10 @@ contract CarbonPassportAnchor is AccessControlDefaultAdminRules, EIP712 {
         uint8 status
     ) internal {
         if (anchoredAt[docHash] != 0) revert AlreadyAnchored();
-        if (hasAnchoredLot[lotIdHash] && rev <= latestAnchoredRev[lotIdHash]) {
-            revert NonMonotonicRevision();
+        if (hasAnchoredLot[lotIdHash]) {
+            uint64 latest = latestAnchoredRev[lotIdHash];
+            if (voidCommitments[lotIdHash][latest].reasonHash != bytes32(0)) revert LotVoided();
+            if (rev <= latest) revert NonMonotonicRevision();
         }
         anchoredAt[docHash] = uint64(block.timestamp);
         latestAnchoredRev[lotIdHash] = rev;
@@ -120,6 +132,18 @@ contract CarbonPassportAnchor is AccessControlDefaultAdminRules, EIP712 {
         external
         onlyRole(ANCHOR_ROLE)
     {
+        if (reasonHash == bytes32(0)) revert InvalidVoidReason();
+        VoidCommitment storage prior = voidCommitments[lotIdHash][rev];
+        if (prior.reasonHash != bytes32(0)) {
+            if (prior.reasonHash != reasonHash) revert ConflictingVoidReason();
+            // Exact replays are harmless, including after an ambiguous broadcast.
+            return;
+        }
+        if (!hasAnchoredLot[lotIdHash] || latestAnchoredRev[lotIdHash] != rev) {
+            revert RevisionNotCurrent();
+        }
+        prior.reasonHash = reasonHash;
+        prior.blockNumber = block.number;
         emit PassportVoided(lotIdHash, rev, reasonHash, uint64(block.timestamp));
     }
 
