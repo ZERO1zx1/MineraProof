@@ -29,13 +29,15 @@ class AppConfig {
 
   /// API endpoints are absolute paths. A base path would silently be discarded.
   static Uri parseApiOrigin(String value, {bool allowEmulator = false}) {
+    final authority = RegExp(r'^https://([^/?#]+)').firstMatch(value)?.group(1);
     final uri = Uri.tryParse(value);
-    if (uri == null ||
+    if (authority == null ||
+        authority.contains('@') ||
+        uri == null ||
         uri.scheme != 'https' ||
         !uri.hasAuthority ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
-        uri.authority.contains('@') ||
         uri.hasQuery ||
         uri.hasFragment ||
         !(uri.path.isEmpty || uri.path == '/')) {
