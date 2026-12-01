@@ -21,7 +21,7 @@ Requirements for the bundled launcher: Docker Compose, `curl`, `openssl`, and `u
 ./mineraproof up
 ```
 
-`./mineraproof up` starts PostgreSQL, the Rust API, parser, AI boundary, and Next.js portal as one local stack. It runs migrations `0001`–`0012` and keeps PostgreSQL data in a named Docker volume.
+`./mineraproof up` starts PostgreSQL, the Rust API, parser, AI boundary, and Next.js portal as one local stack. It runs migrations `0001`–`0013` and keeps PostgreSQL data in a named Docker volume.
 
 Open `http://127.0.0.1:3000`. The production database starts empty by design. Use the one-time `BOOTSTRAP_TOKEN` from the server-side `.env` at `/setup`, then provision organizations/users at `/key-setup` and log in at `/login`.
 

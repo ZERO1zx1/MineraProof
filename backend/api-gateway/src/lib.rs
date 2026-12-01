@@ -390,7 +390,10 @@ pub fn app(state: AppState) -> Router {
             post(domain::assay_parse).layer(DefaultBodyLimit::max(51 * 1024 * 1024)),
         )
         .route("/api/v1/lots/{id}/assay-sign", post(domain::assay_sign))
-        .route("/api/v1/lots/{id}/export-gate", post(domain::export_gate))
+        .route(
+            "/api/v1/lots/{id}/export-gate",
+            get(domain::export_gate_review).post(domain::export_gate),
+        )
         .route(
             "/api/v1/lots/{id}/gps",
             get(domain::list_gps_checkpoints).post(domain::gps_checkpoint),

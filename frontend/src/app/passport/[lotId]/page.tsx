@@ -83,8 +83,8 @@ export default async function PassportPage({
       </div>
       <ConcessionMap polygon={passport.concessionGeoJson} />
       <div style={{ marginTop: 24, display: "flex", gap: 10 }}>
-        <Link className="button secondary" href="/verify">
-          PDF hash шалгах
+        <Link className="button secondary" href={{ pathname: "/verify", query: { lot: passport.lotCode } }}>
+          Энэ ачилтын PDF шалгах
         </Link>
         <Link className="button secondary" href="/#lookup">
           Өөр паспорт

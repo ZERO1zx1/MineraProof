@@ -9,6 +9,7 @@ export function LookupWidget() {
   const [scanning, setScanning] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
+  const attempt = useRef<number>(0);
   const router = useRouter();
 
   function submit(event: FormEvent) {
@@ -25,10 +26,21 @@ export function LookupWidget() {
     router.push(`/passport/${encodeURIComponent(normalized)}`);
   }
 
-  useEffect(
-    () => () => stream.current?.getTracks().forEach((track) => track.stop()),
-    [],
-  );
+  function closeScanner() {
+    ++attempt.current;
+    stream.current?.getTracks().forEach((track) => track.stop());
+    stream.current = null;
+    if (video.current) video.current.srcObject = null;
+    setScanning(false);
+  }
+
+  useEffect(() => {
+    return () => {
+      ++attempt.current;
+      stream.current?.getTracks().forEach((track) => track.stop());
+      stream.current = null;
+    };
+  }, []);
 
   async function scanQr() {
     const Detector = (
@@ -46,47 +58,48 @@ export function LookupWidget() {
       );
       return;
     }
+    if (scanning) return;
+    const id = ++attempt.current;
+    setError("");
+    setScanning(true);
     try {
-      stream.current = await navigator.mediaDevices.getUserMedia({
+      const acquired = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment" },
         audio: false,
       });
-      setScanning(true);
-      requestAnimationFrame(async () => {
-        if (!video.current || !stream.current) return;
-        video.current.srcObject = stream.current;
-        await video.current.play();
-        const detector = new Detector({ formats: ["qr_code"] });
-        const deadline = Date.now() + 30_000;
-        while (stream.current && Date.now() < deadline) {
-          const codes = await detector.detect(video.current);
-          if (codes[0]?.rawValue) {
-            const raw = codes[0].rawValue;
-            const parsed = URL.canParse(raw) ? new URL(raw) : null;
-            const code = (
-              parsed?.pathname.split("/").filter(Boolean).at(-1) || raw
-            )
-              .toUpperCase()
-              .normalize("NFC");
-            stream.current.getTracks().forEach((track) => track.stop());
-            stream.current = null;
-            setScanning(false);
-            setValue(code);
-            if (/^MN-[A-Z]{2}-\d{4}-\d{4}$/.test(code))
-              router.push(`/passport/${encodeURIComponent(code)}`);
-            else setError("QR дотор хүчинтэй public LOT-ID алга.");
-            return;
+      if (id !== attempt.current || !video.current) {
+        acquired.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream.current = acquired;
+      const player = video.current;
+      player.srcObject = acquired;
+      await player.play();
+      const detector = new Detector({ formats: ["qr_code"] });
+      const deadline = Date.now() + 30_000;
+      while (id === attempt.current && Date.now() < deadline) {
+        const codes = await detector.detect(player);
+        if (id !== attempt.current) return;
+        if (codes[0]?.rawValue) {
+          const raw = codes[0].rawValue;
+          const parsed = URL.canParse(raw) ? new URL(raw) : null;
+          const code = (parsed?.pathname.split("/").filter(Boolean).at(-1) || raw)
+            .toUpperCase().normalize("NFC");
+          setValue(code);
+          if (/^MN-[A-Z]{2}-\d{4}-\d{4}$/.test(code)) {
+            router.push(`/passport/${encodeURIComponent(code)}`);
+          } else {
+            setError("QR дотор хүчинтэй багцын код алга.");
           }
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          return;
         }
-        stream.current?.getTracks().forEach((track) => track.stop());
-        stream.current = null;
-        setScanning(false);
-        setError("QR унших хугацаа дууслаа.");
-      });
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      if (id === attempt.current) setError("QR унших хугацаа дууслаа.");
     } catch {
-      setScanning(false);
-      setError("Камерын зөвшөөрөл олгогдоогүй.");
+      if (id === attempt.current) setError("Камер нээх эсвэл QR унших боломжгүй байна. Кодоо гараар оруулна уу.");
+    } finally {
+      if (id === attempt.current) closeScanner();
     }
   }
 
@@ -116,29 +129,23 @@ export function LookupWidget() {
           "Production registry-ийн public passport endpoint-оос шууд шалгана."}
       </p>
       <div className="inline-actions">
-        <button type="button" className="text-button" onClick={scanQr}>
+        <button type="button" className="text-button" onClick={scanQr} disabled={scanning}>
           ▣ QR камер уншуулах
         </button>
         <a className="text-button" href="/verify">
           ⌁ 1-byte PDF tamper шалгах
         </a>
       </div>
-      {scanning && (
-        <div className="scanner-sheet">
+      <div className="scanner-sheet" hidden={!scanning} style={scanning ? undefined : { display: "none" }}>
           <video ref={video} muted playsInline aria-label="QR camera preview" />
           <button
             type="button"
             className="button secondary"
-            onClick={() => {
-              stream.current?.getTracks().forEach((track) => track.stop());
-              stream.current = null;
-              setScanning(false);
-            }}
+            onClick={closeScanner}
           >
             Цуцлах
           </button>
-        </div>
-      )}
+      </div>
     </form>
   );
 }

@@ -14,7 +14,7 @@ Every exportable mineral batch follows an immutable lineage:
 
 ## 2. Compact Offline QR/NFC Payload (<200 Bytes)
 - Encoded in **CBOR** + **Ed25519 signature (64B)** + **signer public key/ID (32B)** + minimal claims (`lot_id`, `mv_license`, `effective_rev`, `payload_sha256_prefix`, `issued_at`) — total **< 200 bytes**.
-- **Offline Verification (0 Mbps):** Any scanner verifies cryptographic authenticity and integrity offline; revocation freshness (`Voided` status) syncs when online and is explicitly badged in UI.
+- **Offline Verification (0 Mbps):** Offline verification requires a previously trusted cached matching revision. It cannot establish a newer revision or fresh revocation state; reconnect before making an approval decision.
 
 ## 3. Revision State Machine (`latest_revision` vs. `effective_revision`)
 - `Draft` → `SignedByMine` → `EnergyAttached` → `LabVerified (Rev N)` → `ExportApproved` | `Disputed` | `Voided`.

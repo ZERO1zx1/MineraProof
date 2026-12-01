@@ -93,7 +93,7 @@ export function AssayWorkbench({
     event.preventDefault();
     if (!draft || !previewReady || !confirmed || busy || working || signed) return;
     setMessage("");
-    if (draft.manual && !manualAssayReady(draft.fields))
+    if (!manualAssayReady(draft.fields))
       return setMessage("Дээж, тайлангийн дугаар болон зэсийн хувийг шалгана уу.");
     setWorking(true);
     try {

@@ -30,11 +30,11 @@ test("manual lab draft has explicit blank fields and validates supplied report l
   const draft = { draft_id: "fixture", pdf_sha256: "a".repeat(64), extracted_fields: [] };
   expect(readAssayDraft(draft)).toBeNull();
   const manual = readAssayDraft({ ...draft, manual: true });
-  expect(manual?.fields).toHaveLength(4);
+  expect(manual?.fields).toHaveLength(5);
   if (!manual) throw new Error("Expected manual review fields");
   expect(manualAssayReady(manual.fields)).toBe(false);
   const submitted = manual.fields.map((field, index) =>
-    editAssayField(field, "value", ["SYN-SAMPLE-1", "SYN-REPORT-2", "SYN-REPORT-1", "28.4100"][index]),
+    editAssayField(field, "value", ["SYN-SAMPLE-1", "SYN-REPORT-2", "SYN-REPORT-1", "28.4100", "7.2500"][index]),
   );
   expect(manualAssayReady(submitted)).toBe(true);
   expect(manualAssayReady(submitted.map((field) =>

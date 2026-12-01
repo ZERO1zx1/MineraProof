@@ -10,11 +10,11 @@ type Result =
   | (Classified & { lot: string; hash: string });
 type WorkerReply = { ok: boolean; hash?: string; code?: string };
 
-export function PdfVerifier() {
+export function PdfVerifier({ initialLot = "" }: { initialLot?: string }) {
   const worker = useRef<Worker | null>(null);
   const request = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [lotCode, setLotCode] = useState("");
+  const [lotCode, setLotCode] = useState(initialLot);
   const [result, setResult] = useState<Result>({ state: "IDLE" });
 
   function clearPending() {

@@ -5,12 +5,12 @@
 
 1. **Талбай ба Тээвэр (`mobile/` — Flutter/Dart Android APK, Redmi Note 12 Pro API 34):**
    - `MINE_OPERATOR` & `DRIVER` дүрүүдэд зориулсан 56–64dp бээлийтэй дарах, нарны гэрэлд уншигдах UI.
-   - Батерейгүй пассив **NTAG 424 DNA NFC + лазер `<200B` Base45 QR** (COSE `alg=-19`) уншуулах, онлайн үед live GPS дамжуулах (сүлжээ тасарвал `drift` SQLite буферт хадгалах), Class 3 хурууны хээтэй Android Keystore-оор Ed25519 гарын үсэг зурах, мөн Desktop-ийн 60s QR/NFC нэвтрэлтийг батлах.
+   - Батерейгүй пассив **NTAG 424 DNA NFC + лазер `<200B` Base45 QR** (COSE `alg=-19`) уншуулах, онлайн үед live GPS дамжуулах (сүлжээ тасарвал `drift` SQLite буферт хадгалах), Keystore-оор хамгаалсан Ed25519 seed ашиглаж гарын үсэг зурах (энгийн үйлдэлд Strong Biometric, tracking session эхлэхэд нэг баталгаажуулалт), мөн Desktop-ийн 60s QR/NFC нэвтрэлтийг батлах.
 2. **Оффис / Пүү (`desktop/` — Tauri v2 + Stronghold + SQLite):**
-   - Next.js `output: 'export'` UI-г `@tauri-apps/plugin-http` (CORS-гүй Rust HTTP), `tauri-plugin-sql` (atomic SQLite transactions), `tauri-plugin-stronghold` дээр ажиллуулна.
+   - `frontend/desktop`-ийн Tauri asset build-ийг `@tauri-apps/plugin-http` (CORS-гүй Rust HTTP), `tauri-plugin-sql` (atomic SQLite transactions), `tauri-plugin-stronghold` дээр ажиллуулна.
    - 4 шаттай жинлүүрийн CSV импорт (`File → Map → Validate → Submit`), 5 төлөвт Offline Sync Bar, дундын PC дээр нууц үггүй 60s QR/NFC нэвтрэлт.
 3. **Портал & Public Passport (`frontend/` — Next.js App Router on Vercel):**
-   - 6 дүрийн вэб самбар, нэвтрэлтгүй Public Passport (жолоочийн PII ба үнийг нууна), WebCrypto Worker 1-байт PDF шалгагч (`VERIFIED / TAMPERED / VOIDED`), vanilla MapLibre GL JS v6 Өмнөговийн зураг, Export Decision Gate.
+   - 6 дүрийн вэб самбар, нэвтрэлтгүй Public Passport (жолоочийн PII ба үнийг нууна), WebCrypto Worker 1-байт PDF шалгагч (`VERIFIED / SUPERSEDED / TAMPERED / VOID`; танигдаагүй багц/баримтыг тусад нь харуулна), vanilla MapLibre GL JS v6 Өмнөговийн зураг, Export Decision Gate.
 
 ## 2. Задарсан 9 Модульт Backend (`backend/`)
 - `trust-core` (Rust: JCS, Ed25519 `verify_strict`, AES-256-GCM, FSM)
@@ -18,7 +18,7 @@
 - `database` (Supabase PG: append-only `audit_logs` trigger + `pg_advisory_xact_lock`, 6-role RLS, `bootstrap_first_admin`)
 - `sync-service` (Rust: SQLite outbox push/pull, idempotency, `parent_hash` → `409 SYNC_CONFLICT`)
 - `audit-service` (Rust: 7-column hash chain + Audit Bundle export)
-- `messenger-service` (Rust + Realtime: lot-scoped chat + Resend/SendSMS.mn escalation)
+- `messenger-service` (Rust: lot-scoped chat + Resend/SendSMS.mn escalation; Realtime subscription хийгдээгүй)
 - `doc-parser` (Python FastAPI: `%PDF-` & `%%EOF` shadow check, CSV validator, EPCIS 2.0 mapper)
 - `chain-anchor` (Rust `alloy` + Solidity OZ v5 `AccessControlDefaultAdminRules` + `LOG4` event anchor)
 - `ai-assistant` (Gemini `3.5-flash-lite` PDF extraction + `4-hydrogen` File Search RAG + `decision-1`, 0 GPU, 0 signing keys)

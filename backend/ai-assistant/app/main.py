@@ -127,7 +127,7 @@ async def extract_assay(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
     file_name: str | None = None
     parts: list[dict[str, Any]] = [{
         "text": (
-            "Extract assay fields only. Return JSON. Do not approve, sign, infer missing values, or decide export eligibility. "
+            "Extract assay fields only. For the sample identifier, report identifier, prior replaced report identifier, copper percentage, and moisture percentage use keys sample_id, report_id, supersedes_report_id, cu_grade_pct, and moisture_pct. Use null for unavailable values; do not infer identifiers or numbers. Return JSON. Do not approve, sign, infer missing values, or decide export eligibility. "
             "Use a 1-based page_number and box_2d [top,left,bottom,right] for the field value, normalized to [0,1000] "
             "on that page as displayed, with [0,0] at the top left. Use null if the value cannot be located."
         )

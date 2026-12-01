@@ -61,15 +61,16 @@ export function readAssayDraft(value: unknown) {
       warning_reason: typeof field.warning_reason === "string" ? field.warning_reason : null,
     });
   }
-  if (draft.manual === true) {
-    if (fields.length) return null;
+  if (draft.manual === true && fields.length) return null;
+  {
     const names = [
       ["sample_id", "Дээжийн дугаар", null],
       ["report_id", "Тайлангийн дугаар", null],
       ["supersedes_report_id", "Орлуулсан өмнөх тайлангийн дугаар (байвал)", null],
       ["cu_grade_pct", "Зэсийн агууламж", "%"],
+      ["moisture_pct", "Чийглэг (байвал)", "%"],
     ] as const;
-    for (const [key, label, unit] of names) fields.push({
+    for (const [key, label, unit] of names) if (!fields.some((field) => field.key === key)) fields.push({
       key, label, value: null, unit, page_number: 1, box_2d: null,
       status: "OK", warning_reason: null,
     });
@@ -98,7 +99,11 @@ export function manualAssayReady(fields: AssayField[]) {
   const report = items.get("report_id") ?? "";
   const prior = items.get("supersedes_report_id") ?? "";
   const grade = items.get("cu_grade_pct") ?? "";
-  return !!sample && !!report && sample.length <= 80 && report.length <= 80 &&
-    prior.length <= 80 && report !== prior &&
-    /^(?:[0-9]{1,2}|100)(?:\.[0-9]{1,4})?$/.test(grade) && Number(grade) <= 100;
+  const moisture = items.get("moisture_pct") ?? "";
+  const validId = (value: string) => /^[A-Z0-9][A-Z0-9._/-]{0,79}$/i.test(value);
+  const validPercent = (value: string) =>
+    /^(?:0|[1-9][0-9]?|100)(?:\.[0-9]{1,4})?$/.test(value) && Number(value) <= 100;
+  return validId(sample) && validId(report) && (!prior || validId(prior)) &&
+    report.toUpperCase() !== prior.toUpperCase() && validPercent(grade) &&
+    (!moisture || validPercent(moisture));
 }

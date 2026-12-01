@@ -61,6 +61,13 @@ async fn gps_retry_privacy_and_outage_window() {
         .bind(json!({"type":"Polygon","coordinates":[[[104,42],[105,42],[105,44],[104,44],[104,42]]]}))
         .bind("a".repeat(64)).execute(&pool).await.unwrap();
 
+    let contract = Uuid::new_v4();
+    sqlx::query("insert into public.lot_contracts(id,lot_id,contract_ref_code,seller_org_id,buyer_org_id,terms_enc,terms_jcs_sha256,seller_sig,status) values ($1,$2,'SYNTHETIC-C-32',$3,$4,'fixture',$5,'test-only','ACTIVE')")
+        .bind(contract).bind(lot).bind(org).bind(other_org).bind("3".repeat(64))
+        .execute(&pool).await.unwrap();
+    sqlx::query("insert into public.contract_milestones(contract_id,lot_id,assigned_role,assigned_user_id,milestone_code,status) values ($1,$2,'DRIVER',$3,'GPS_TRANSIT_VERIFIED','PENDING')")
+        .bind(contract).bind(lot).bind(user).execute(&pool).await.unwrap();
+
     let time = (chrono::Utc::now() - chrono::Duration::days(2))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut payload = json!({
@@ -130,6 +137,12 @@ async fn gps_retry_privacy_and_outage_window() {
     .await
     .unwrap();
     assert_eq!(audit, 1);
+    let transit: String = sqlx::query_scalar("select status from public.contract_milestones where contract_id=$1 and milestone_code='GPS_TRANSIT_VERIFIED'")
+        .bind(contract).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        transit, "PENDING",
+        "one signed point inside the mine cannot establish a route"
+    );
     for (token, expected) in [
         (None, StatusCode::UNAUTHORIZED),
         (

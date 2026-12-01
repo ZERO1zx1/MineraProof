@@ -699,6 +699,7 @@ pub(crate) async fn attach_energy(
             "energy",
             "IREC_ATTACHED",
             "WEB_PORTAL",
+            None,
         )
         .await?,
     ))
@@ -1086,36 +1087,26 @@ pub(crate) async fn assay_sign(
     if submitted_hash != request.approved_json_sha256 {
         return Err(ApiError::unprocessable("HASH_MISMATCH"));
     }
-    let row = sqlx::query(
-        r#"update public.assay_drafts
-           set consumed_at=now(),approved_json_sha256=$4,extracted_fields=$5,box_2d=$6
-           where id=$1 and lot_id=$2 and created_by=$3 and consumed_at is null
-           returning pdf_sha256::text,approved_json_sha256::text,extracted_fields,box_2d"#,
+    let evidence = postgres::AssayEvidence::from_fields(request.draft_id, fields)?;
+    let actor = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
+    let pdf_hash: String = sqlx::query_scalar(
+        "select pdf_sha256::text from public.assay_drafts where id=$1 and lot_id=$2 and created_by=$3 and consumed_at is null",
     )
     .bind(request.draft_id)
     .bind(lot_id)
-    .bind(postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?)
-    .bind(&request.approved_json_sha256)
-    .bind(&request.approved_fields)
-    .bind(&request.box_2d)
+    .bind(actor)
     .fetch_optional(pool)
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(|| ApiError::conflict("ASSAY_DRAFT_MISSING_OR_CONSUMED"))?;
-    let expected: String = row
-        .try_get("approved_json_sha256")
-        .map_err(ApiError::internal)?;
-    if expected != request.approved_json_sha256 || !is_sha256(&request.approved_json_sha256) {
-        return Err(ApiError::unprocessable("HASH_MISMATCH"));
-    }
     let payload = json!({
         "event":"ASSAY_SIGNED",
         "lot_id":lot_id,
         "draft_id":request.draft_id,
-        "lab_pdf_sha256":row.try_get::<String,_>("pdf_sha256").map_err(ApiError::internal)?,
+        "lab_pdf_sha256":pdf_hash,
         "approved_json_sha256":request.approved_json_sha256,
-        "extracted_fields":row.try_get::<Value,_>("extracted_fields").map_err(ApiError::internal)?,
-        "box_2d":row.try_get::<Value,_>("box_2d").map_err(ApiError::internal)?,
+        "extracted_fields":fields,
+        "box_2d":boxes,
     });
     let response = postgres::append_domain_revision(
         pool,
@@ -1127,23 +1118,47 @@ pub(crate) async fn assay_sign(
         "lab",
         "ASSAY_SIGNED",
         "WEB_PORTAL",
+        Some(&evidence),
     )
-    .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(error) => {
-            let _ = sqlx::query("update public.assay_drafts set consumed_at=null where id=$1")
-                .bind(request.draft_id)
-                .execute(pool)
-                .await;
-            return Err(error);
-        }
-    };
+    .await?;
     Ok(Json(response))
+}
+
+pub(crate) async fn export_gate_review(
+    State(state): State<AppState>,
+    Path(lot_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let auth = authorize(&headers, &state, &[UserRole::CustomsBuyer])?;
+    let pool = require_pool(&state)?;
+    let buyer_org = postgres::parse_uuid(&auth.org_id, "INVALID_ORG")?;
+    let row = sqlx::query(
+        r#"select l.effective_revision,l.status::text,r.jcs_sha256::text as revision_sha256,
+                  r.lab_pdf_sha256::text as assay_sha256
+           from public.lots l
+           join public.lot_contracts c on c.lot_id=l.id and c.buyer_org_id=$2
+           join public.lot_revisions r on r.lot_id=l.id and r.rev_num=l.effective_revision
+           where l.id=$1"#,
+    )
+    .bind(lot_id)
+    .bind(buyer_org)
+    .fetch_optional(pool)
+    .await
+    .map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::not_found("EXPORT_REVIEW_NOT_AVAILABLE"))?;
+    Ok(Json(json!({
+        "effective_revision":row.try_get::<i32,_>("effective_revision").map_err(ApiError::internal)?,
+        "revision_sha256":row.try_get::<String,_>("revision_sha256").map_err(ApiError::internal)?,
+        "assay_sha256":row.try_get::<Option<String>,_>("assay_sha256").map_err(ApiError::internal)?,
+        "status":row.try_get::<String,_>("status").map_err(ApiError::internal)?,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ExportGateRequest {
+    expected_revision: i32,
+    expected_revision_sha256: String,
+    expected_assay_sha256: String,
     decision: String,
     reason_code: String,
     note: Option<String>,
@@ -1160,6 +1175,9 @@ pub(crate) async fn export_gate(
     if !matches!(request.decision.as_str(), "APPROVE" | "HOLD" | "BLOCK")
         || request.reason_code.trim().is_empty()
         || request.buyer_sig.trim().is_empty()
+        || request.expected_revision < 0
+        || !is_sha256(&request.expected_revision_sha256)
+        || !is_sha256(&request.expected_assay_sha256)
     {
         return Err(ApiError::unprocessable("INVALID_EXPORT_DECISION"));
     }
@@ -1167,28 +1185,46 @@ pub(crate) async fn export_gate(
     let actor_id = postgres::parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
     let actor_org = postgres::parse_uuid(&auth.org_id, "INVALID_ORG")?;
     let signature_payload = json!({
+        "event":"EXPORT_GATE_DECISION_V2",
         "lot_id":lot_id,
+        "expected_revision":request.expected_revision,
+        "expected_revision_sha256":request.expected_revision_sha256,
+        "expected_assay_sha256":request.expected_assay_sha256,
         "decision":request.decision,
         "reason_code":request.reason_code,
         "note":request.note,
     });
     postgres::verify_actor_signature(pool, &auth, &signature_payload, &request.buyer_sig).await?;
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    sqlx::query_scalar::<_, Uuid>(
+        "select l.id from public.lots l join public.lot_contracts c on c.lot_id=l.id where l.id=$1 and c.buyer_org_id=$2 for update of l,c",
+    )
+    .bind(lot_id).bind(actor_org).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?
+    .ok_or_else(|| ApiError::forbidden("CONTRACT_PARTY_MISMATCH"))?;
     let row = sqlx::query(
         r#"select l.latest_revision,l.effective_revision,l.status::text,
+                  r.jcs_sha256::text as revision_sha256,r.lab_pdf_sha256::text as assay_sha256,
                   c.buyer_org_id,c.status as contract_status,
                   (r.energy_sig is not null) as has_energy_sig,
-                  (r.lab_sig is not null) as has_lab_sig,
+                  exists (
+                    select 1 from public.lot_assay_reports a
+                    join public.lot_revisions issued
+                      on issued.lot_id=a.lot_id and issued.rev_num=a.rev_num
+                    where a.lot_id=l.id and issued.rev_num<=r.rev_num
+                      and issued.lab_pdf_sha256=r.lab_pdf_sha256 and issued.lab_sig=r.lab_sig
+                      and issued.state in ('ANCHORED_EFFECTIVE','SUPERSEDED')
+                  ) as has_signed_assay,
+                  r.state='ANCHORED_EFFECTIVE' as anchor_is_effective,
                   (select count(*) from public.contract_milestones m
                    where m.contract_id=c.id
                      and m.milestone_code in
                        ('LOT_SEALED','GPS_TRANSIT_VERIFIED','IREC_ATTACHED','ASSAY_SIGNED')
-                     and m.status<>'COMPLETED') as pending_required
+                     and m.status='COMPLETED') as completed_required
            from public.lots l
            join public.lot_contracts c on c.lot_id=l.id
            join public.lot_revisions r
              on r.lot_id=l.id and r.rev_num=l.effective_revision
-           where l.id=$1 for update of l,c"#,
+           where l.id=$1"#,
     )
     .bind(lot_id)
     .fetch_optional(&mut *tx)
@@ -1201,28 +1237,43 @@ pub(crate) async fn export_gate(
     }
     let contract_status: String = row.try_get("contract_status").map_err(ApiError::internal)?;
     let has_energy_sig: bool = row.try_get("has_energy_sig").map_err(ApiError::internal)?;
-    let has_lab_sig: bool = row.try_get("has_lab_sig").map_err(ApiError::internal)?;
-    let pending_required: i64 = row
-        .try_get("pending_required")
+    let has_signed_assay: bool = row
+        .try_get("has_signed_assay")
+        .map_err(ApiError::internal)?;
+    let anchor_is_effective: bool = row
+        .try_get("anchor_is_effective")
+        .map_err(ApiError::internal)?;
+    let completed_required: i64 = row
+        .try_get("completed_required")
         .map_err(ApiError::internal)?;
     let latest: i32 = row.try_get("latest_revision").map_err(ApiError::internal)?;
     let effective: i32 = row
         .try_get("effective_revision")
         .map_err(ApiError::internal)?;
     let status: String = row.try_get("status").map_err(ApiError::internal)?;
+    let revision_hash: String = row.try_get("revision_sha256").map_err(ApiError::internal)?;
+    let assay_hash: Option<String> = row.try_get("assay_sha256").map_err(ApiError::internal)?;
+    if effective != request.expected_revision
+        || revision_hash != request.expected_revision_sha256
+        || assay_hash.as_deref() != Some(request.expected_assay_sha256.as_str())
+    {
+        return Err(ApiError::conflict("EXPORT_REVIEW_STALE"));
+    }
     if status != "ANCHORED_EFFECTIVE"
         || effective != latest
         || contract_status != "ACTIVE"
         || !has_energy_sig
-        || !has_lab_sig
-        || pending_required != 0
+        || !has_signed_assay
+        || !anchor_is_effective
+        || completed_required != 4
     {
         return Err(ApiError::conflict("LOT_NOT_VERIFIED"));
     }
     sqlx::query(
         r#"insert into public.export_decisions
-           (lot_id,rev_num,buyer_user_id,decision,reason_code,note,buyer_sig)
-           values ($1,$2,$3,$4,$5,$6,$7)"#,
+           (lot_id,rev_num,buyer_user_id,decision,reason_code,note,buyer_sig,signature_version,
+            decision_revision_sha256,decision_assay_sha256)
+           values ($1,$2,$3,$4,$5,$6,$7,2,$8,$9)"#,
     )
     .bind(lot_id)
     .bind(effective)
@@ -1231,6 +1282,8 @@ pub(crate) async fn export_gate(
     .bind(&request.reason_code)
     .bind(&request.note)
     .bind(&request.buyer_sig)
+    .bind(&request.expected_revision_sha256)
+    .bind(&request.expected_assay_sha256)
     .execute(&mut *tx)
     .await
     .map_err(ApiError::internal)?;
@@ -1260,14 +1313,7 @@ pub(crate) async fn export_gate(
     if request.decision == "BLOCK" {
         postgres::enqueue_escalation(&mut tx, &state.config, lot_id, "EXPORT_GATE_BLOCK").await?;
     }
-    let payload_hash = sha256_hex(
-        &canonicalize(&json!({
-            "decision":request.decision,
-            "reason_code":request.reason_code,
-            "note":request.note,
-        }))
-        .map_err(ApiError::internal)?,
-    );
+    let payload_hash = sha256_hex(&canonicalize(&signature_payload).map_err(ApiError::internal)?);
     postgres::append_audit(
         &mut tx,
         actor_id,
@@ -1748,17 +1794,8 @@ pub(crate) async fn gps_checkpoint(
             Json(json!({"checkpoint_id":previous_id,"inside_corridor":previous_inside})),
         ));
     }
-    if inside_corridor {
-        sqlx::query(
-            r#"update public.contract_milestones set status='COMPLETED',completed_at_utc=now(),evidence_sig_hash=$2
-               where lot_id=$1 and milestone_code='GPS_TRANSIT_VERIFIED' and status<>'COMPLETED'"#,
-        )
-        .bind(lot_id)
-        .bind(sha256_hex(request.device_sig.as_bytes()))
-        .execute(&mut *tx)
-        .await
-        .map_err(ApiError::internal)?;
-    }
+    // A point inside the concession is location evidence, not proof of transit.
+    // Do not complete the GPS export milestone from this observation alone.
     postgres::append_audit(
         &mut tx,
         actor_id,

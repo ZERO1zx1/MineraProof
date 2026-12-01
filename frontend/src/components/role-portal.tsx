@@ -201,7 +201,7 @@ export function RolePortal({ role }: { role: Role }) {
           <AssayWorkbench key={lotId} lotId={lotId} run={run} busy={busy} />
         )}
         {role === "CUSTOMS_BUYER" && (
-          <BuyerWorkbench lotId={lotId} run={run} busy={busy} />
+          <BuyerWorkbench key={lotId} lotId={lotId} run={run} busy={busy} />
         )}
         {["MINE_OPERATOR", "LAB_AUDITOR", "CUSTOMS_BUYER"].includes(role) && (
           <Card title="Нийцлийн лавлах">
@@ -652,24 +652,53 @@ function BuyerWorkbench({
   run: Runner;
   busy: boolean;
 }) {
+  type Review = { effective_revision: number; revision_sha256: string; assay_sha256: string; status: string };
+  const [review, setReview] = useState<Review | null>(null);
+  const [gateError, setGateError] = useState("");
+  const [signingGate, setSigningGate] = useState(false);
+  async function loadReview() {
+    setReview(null);
+    setGateError("");
+    const value = await run(`lots/${lotId}/export-gate`);
+    if (!value || typeof value !== "object") return;
+    const candidate = value as Partial<Review>;
+    if (!Number.isInteger(candidate.effective_revision) ||
+        typeof candidate.revision_sha256 !== "string" ||
+        typeof candidate.assay_sha256 !== "string" ||
+        candidate.status !== "ANCHORED_EFFECTIVE") {
+      setGateError("Шийдвэр гаргахад бэлэн, баталгаажсан PDF хувилбар алга.");
+      return;
+    }
+    setReview(candidate as Review);
+  }
   async function gate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!review || signingGate) return;
     const form = new FormData(event.currentTarget);
     const payload = {
+      event: "EXPORT_GATE_DECISION_V2",
       lot_id: lotId,
+      expected_revision: review.effective_revision,
+      expected_revision_sha256: review.revision_sha256,
+      expected_assay_sha256: review.assay_sha256,
       decision: String(form.get("decision")),
       reason_code: String(form.get("reason_code")),
       note: String(form.get("note") || "") || null,
     };
-    await run(
-      `lots/${lotId}/export-gate`,
-      jsonRequest({
-        decision: payload.decision,
-        reason_code: payload.reason_code,
-        note: payload.note,
+    setSigningGate(true);
+    setGateError("");
+    try {
+      const response = await run(`lots/${lotId}/export-gate`, jsonRequest({
+        ...payload,
         buyer_sig: await signPayload(payload),
-      }),
-    );
+      }));
+      setReview(null);
+      if (!response) setGateError("Шийдвэр батлагдаагүй. Доорх үр дүнг шалгаад, хувилбарыг дахин уншина уу.");
+    } catch {
+      setGateError("Гарын үсэг үүсгэж чадсангүй. Энэ хөтөчийн түлхүүрээ шалгана уу.");
+    } finally {
+      setSigningGate(false);
+    }
   }
   async function signContract(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -700,7 +729,18 @@ function BuyerWorkbench({
           </button>
         </form>
       </Card>
-      <Card title="Export Gate">
+      <Card title="Экспортын шийдвэр">
+        <button type="button" className="button secondary" onClick={loadReview} disabled={!lotId || busy || signingGate}>
+          Батлах тайлангийн хувилбарыг харах
+        </button>
+        {review && (
+          <dl>
+            <dt>Шалгаж буй хувилбар</dt><dd>Rev.{review.effective_revision}</dd>
+            <dt>PDF-ийн SHA-256</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{review.assay_sha256}</dd>
+            <dt>Бүртгэлийн SHA-256</dt><dd className="mono" style={{ overflowWrap: "anywhere" }}>{review.revision_sha256}</dd>
+          </dl>
+        )}
+        {gateError && <p className="banner warning" role="alert">{gateError}</p>}
         <form className="form-stack" onSubmit={gate}>
           <div className="field">
             <label htmlFor="decision">Decision</label>
@@ -712,7 +752,7 @@ function BuyerWorkbench({
           </div>
           <Field name="reason_code" label="Reason code" />
           <Field name="note" label="Note" required={false} />
-          <button className="button primary" disabled={!lotId || busy}>
+          <button className="button primary" disabled={!lotId || busy || signingGate || !review}>
             Гарын үсэг зурж шийдвэрлэх
           </button>
         </form>
