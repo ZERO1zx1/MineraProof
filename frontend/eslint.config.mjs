@@ -5,5 +5,8 @@ import nextTs from "eslint-config-next/typescript";
 export default defineConfig([
   ...nextVitals,
   ...nextTs,
-  globalIgnores([".next/**", "out/**"]),
+  globalIgnores([
+    ".next/**", "out/**", "public/pdfjs/**",
+    "desktop/{http,qrcode,sql,stronghold}.js",
+  ]),
 ]);

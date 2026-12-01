@@ -62,6 +62,34 @@ final class VerifiedCoseQr {
   final int algorithm;
 }
 
+/// Encodes a small, flat COSE payload map in RFC 8949 bytewise key order.
+/// The library's general map encoder uses the older length-first order.
+Uint8List encodeCosePayloadMap(Map<int, Object?> values) {
+  if (values.length > 23) {
+    throw const FormatException('COSE_PAYLOAD_MAP_TOO_LARGE');
+  }
+  final entries = [
+    for (final entry in values.entries)
+      (key: encodeCbor(entry.key), value: encodeCbor(entry.value)),
+  ]..sort((first, second) {
+    final limit = first.key.length < second.key.length
+        ? first.key.length
+        : second.key.length;
+    for (var index = 0; index < limit; index++) {
+      final difference = first.key[index] - second.key[index];
+      if (difference != 0) return difference;
+    }
+    return first.key.length - second.key.length;
+  });
+  final bytes = BytesBuilder(copy: false)..addByte(0xa0 | entries.length);
+  for (final entry in entries) {
+    bytes
+      ..add(entry.key)
+      ..add(entry.value);
+  }
+  return bytes.takeBytes();
+}
+
 abstract final class CoseQrCodec {
   static const currentAlgorithm = -19;
   static const legacyAlgorithm = -8;
@@ -72,7 +100,7 @@ abstract final class CoseQrCodec {
     CoseQrPayload payload,
     DeviceSigner signer,
   ) async {
-    final payloadBytes = encodeCbor(payload.toCborMap());
+    final payloadBytes = encodeCosePayloadMap(payload.toCborMap());
     final headers = CoseHeaders.fromIntMap({1: currentAlgorithm});
     final unsigned = CoseSign1(
       protectedHeaders: headers,

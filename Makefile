@@ -22,7 +22,7 @@ dev-api-demo:
 	env -u DATABASE_URL APP_MODE=demo API_BIND=127.0.0.1:8080 cargo run -p mineraproof-api-gateway
 
 dev-web:
-	npm run dev
+	MINERAPROOF_ALLOW_LOOPBACK_HTTP=true npm --workspace frontend run dev -- --hostname 127.0.0.1
 
 dev-parser:
 	.venv/bin/uvicorn app.main:app --app-dir backend/doc-parser --host 127.0.0.1 --port 8090

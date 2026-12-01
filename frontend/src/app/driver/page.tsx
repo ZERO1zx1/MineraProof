@@ -1,6 +1,6 @@
 import { RolePortal } from "@/components/role-portal";
 import { requireRole } from "@/lib/session";
 export default async function Page() {
-  await requireRole("DRIVER");
-  return <RolePortal role="DRIVER" />;
+  const { user_id: userId } = await requireRole("DRIVER");
+  return <RolePortal userId={userId} role="DRIVER" />;
 }

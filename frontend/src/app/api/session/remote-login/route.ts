@@ -35,6 +35,6 @@ export async function POST(request: Request) {
     { role: bundle.role, org_id: bundle.org_id },
     { headers: { "cache-control": "no-store" } },
   );
-  setSessionCookies(response, bundle);
+  setSessionCookies(response, bundle, request);
   return response;
 }

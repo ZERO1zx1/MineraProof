@@ -28,7 +28,7 @@ chrono = { version = "0.4", features = ["serde"] }
 cmac = "0.8.0"
 ed25519-dalek = { version = "3.0.0", features = ["pkcs8", "pem", "zeroize", "rand_core"] }
 hex = "0.4"
-jsonwebtoken = { version = "11.1.0", features = ["rust_crypto"] }
+jsonwebtoken = { version = "11.1.0", features = ["aws_lc_rs"] }
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "multipart", "rustls"] }
 serde = { version = "1", features = ["derive"] }

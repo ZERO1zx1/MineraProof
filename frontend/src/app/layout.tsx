@@ -9,10 +9,10 @@ export const metadata: Metadata = {
     template: "%s · MineraProof",
   },
   description:
-    "Offline-first critical minerals and carbon passport for Mongolia.",
+    "Ачилтын паспорт болон лабораторийн PDF тайлангийн хувилбарыг шалгана.",
   openGraph: {
     title: "MineraProof",
-    description: "Cryptographic proof from mine to border.",
+    description: "Тайлангийн зөв хувилбарыг нэг дороос шалга.",
     type: "website",
   },
 };
@@ -32,16 +32,15 @@ export default function RootLayout({
           Үндсэн хэсэг рүү очих
         </a>
         <header className="topbar">
-          <Link className="brand" href="/" aria-label="MineraProof home">
+          <Link className="brand" href="/" aria-label="MineraProof нүүр хуудас">
             <span className="brand-mark" aria-hidden="true">
               M
             </span>
             <span>MineraProof</span>
             <small>v1.0</small>
           </Link>
-          <nav aria-label="Primary">
-            <Link href="/#solution">Шийдэл</Link>
-            <Link href="/#workflow">6 дүр</Link>
+          <nav aria-label="Үндсэн цэс">
+            <Link href="/passport-app">Паспорт mini app</Link>
             <Link href="/#security">Аюулгүй байдал</Link>
             <Link href="/verify">PDF шалгах</Link>
           </nav>
@@ -49,7 +48,7 @@ export default function RootLayout({
             <Link className="button secondary compact" href="/login">
               Нэвтрэх
             </Link>
-            <Link className="button primary compact" href="/#lookup">
+            <Link className="button primary compact" href="/passport-app">
               Паспорт шалгах
             </Link>
           </div>
@@ -61,15 +60,15 @@ export default function RootLayout({
             <p>Уурхайгаас хил хүртэлх баталгааны хэлхээ.</p>
           </div>
           <div>
-            <span className="eyebrow">Standards</span>
+            <span className="eyebrow">Техникийн үндэс</span>
             <p>RFC 8785 · Ed25519 · GS1 EPCIS 2.0 · RMI EMRT 2.11</p>
           </div>
           <div>
-            <span className="eyebrow">Operations</span>
+            <span className="eyebrow">Холбоос</span>
             <p>
-              <Link href="/key-setup">Device key</Link> ·{" "}
-              <Link href="/login">Secure login</Link> ·{" "}
-              <Link href="/verify">PDF verify</Link>
+              <Link href="/key-setup">Төхөөрөмжийн түлхүүр</Link> ·{" "}
+              <Link href="/login">Нэвтрэх</Link> ·{" "}
+              <Link href="/verify">PDF шалгах</Link>
             </p>
           </div>
         </footer>

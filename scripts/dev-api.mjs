@@ -10,7 +10,9 @@ try {
   if (error.code !== "ENOENT") throw error;
 }
 
+const defaultMode = Object.keys(localSettings).length || process.env.DATABASE_URL ? "production" : "demo";
 const env = {
+  APP_MODE: defaultMode,
   ...localSettings,
   API_BIND: "127.0.0.1:8080",
   DOC_PARSER_URL: "http://127.0.0.1:8090",

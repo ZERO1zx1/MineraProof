@@ -12,6 +12,9 @@ usage() {
     "Usage: ./mineraproof <command>" \
     "" \
     "  up       Generate a local .env if absent, build, and start the stack" \
+    "  demo     Start an isolated synthetic passport on http://127.0.0.1:13000" \
+    "  demo --no-build Start using already prepared images, without pulling" \
+    "  demo-down Stop the isolated demo" \
     "  down     Stop the stack without deleting PostgreSQL data" \
     "  logs     Follow all service logs" \
     "  status   Show containers and check HTTP endpoints" \
@@ -91,7 +94,7 @@ generate_env() {
     printf 'GEMINI_COMPLIANCE_FILE_SEARCH_STORE=\n'
     printf 'AI_ASSISTANT_URL=http://ai-assistant:8091\n'
     printf 'DOC_PARSER_URL=http://doc-parser:8090\n'
-    printf 'CHAIN_RPC_URL=\nCHAIN_ANCHOR_PRIVATE_KEY=\nCHAIN_ANCHOR_CONTRACT_ADDRESS=\nCHAIN_CONFIRMATIONS=4\n'
+    printf 'CHAIN_RPC_URL=\nCHAIN_EXPECTED_CHAIN_ID=\nCHAIN_ANCHOR_PRIVATE_KEY=\nCHAIN_ANCHOR_CONTRACT_ADDRESS=\nCHAIN_CONFIRMATIONS=4\n'
   } > "$ENV_FILE"
   chmod 600 "$ENV_FILE"
   printf 'Created local-only secrets in %s (mode 0600).\n' "$ENV_FILE"
@@ -130,6 +133,28 @@ check_stack() {
 
 command="${1:-}"
 case "$command" in
+  demo|demo-down)
+    require_command docker
+    if [[ "$command" == demo ]]; then
+      require_command curl
+      case "${2:-}" in
+        "") docker compose -f "$ROOT_DIR/infra/compose.demo.yaml" up --build --detach ;;
+        --no-build) docker compose -f "$ROOT_DIR/infra/compose.demo.yaml" up --no-build --pull never --detach ;;
+        *) printf 'Usage: ./mineraproof demo [--no-build]\n' >&2; exit 2 ;;
+      esac
+      for attempt in $(seq 1 45); do
+        if check_endpoint DemoAPI http://127.0.0.1:18080/api/v1/public/passport/MN-CU-2026-0001 >/dev/null 2>&1 \
+          && check_endpoint DemoWeb http://127.0.0.1:13000/api/public/passport/MN-CU-2026-0001 >/dev/null 2>&1; then
+          printf 'Synthetic passport: http://127.0.0.1:13000/passport/MN-CU-2026-0001\n'
+          exit 0
+        fi
+        sleep 2
+      done
+      printf 'The demo did not become ready. Check the demo container logs.\n' >&2
+      exit 1
+    fi
+    docker compose -f "$ROOT_DIR/infra/compose.demo.yaml" down
+    ;;
   env)
     generate_env
     ;;

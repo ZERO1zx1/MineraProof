@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
       { code: "SESSION_EXPIRED" },
       { status: 401 },
     );
-    clearSessionCookies(response);
+    clearSessionCookies(response, request);
     return response;
   }
   return jsonProxy(upstream);

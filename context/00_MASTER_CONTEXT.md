@@ -4,7 +4,9 @@
 - **Project:** **MineraProof** — Offline-First Critical Minerals & Carbon Passport (RWA) for Mongolia
 - **Event:** [UB Blockchain Week 2026 Hackathon](https://www.ubblockchainweek.net/hackathon/) · Prize Pool: ₮5,000,000 (1st: ₮3M, 2nd: ₮2M)
 - **Tracks:** `Түүхий эдийн худалдаа` (Commodity Trading) + `Өөрийн сэдэв` (Custom Topic)
-- **Schedule:** Stage 1 `2026-11-30 23:59` (Attendee App + 1-page PDF) → Top 8 Announced `2026-12-01` → Dev Day `2026-12-03` @ IT Park → Final Pitch `2026-12-04` @ TenGer TV (6–8 slides, 10 min + live demo) → Awards `2026-12-05`.
+- **Бүртгэл:** 2026-12-01 23:59 (УБ), [Attendee app](https://www.ubblockchainweek.net/app/hack/). Удирдамжид 8 багийг 12/02-нд сонгоно. Финалын огноо албан ёсны эх сурвалжуудад зөрүүтэй. [Эх сурвалжийн тулгалт ба бэлтгэл](04_HACKATHON_CONTEXT.md).
+
+> Бодит код ба үлдсэн ажлын төлөв: [2026-12-01 хэрэгжилт](07_VERIFIED_IMPLEMENTATION_2026-12-01.md). Доорх архитектур нь зорилтот загвар. Тайзан дээр зөвхөн шалгасан хэрэгжилтийг бэлэн гэж танилцуулна.
 
 ## Unified Architecture Lock (v6.0)
 1. **Single Hosted Backend (`backend/` — 9 Decoupled Modules):**
@@ -13,7 +15,7 @@
 2. **3 Clients Connecting to One `API_BASE_URL`:**
    - **Web (`frontend/` — Next.js):** Role portals, Public Passport, 1-Byte PDF Tamper Verifier, Export Decision Gate (`CORS` enabled).
    - **Desktop (`desktop/` — Tauri v2 + Stronghold + SQLite):** Weighbridge CSV & office ops; supports **passwordless QR/NFC login via Mobile App** (60s single-use Ed25519 challenge) + registered Gmail/Phone + Password.
-   - **Mobile (`mobile/` — Flutter/Dart Android APK for Redmi Note 12 Pro):** Android Keystore Ed25519 signing, SQLite offline sync queue, `<200B Ed25519+CBOR` QR, **online live GPS tracking** (local SQLite buffer when 4G drops), USB `scrcpy` + `adb reverse tcp:8080 tcp:8080` stage demo.
+   - **Mobile (`mobile/` — Flutter/Dart Android APK for Redmi Note 12 Pro):** Keystore-protected software Ed25519 signing, SQLite offline sync queue, `<200B Ed25519+CBOR` QR, **online live GPS tracking** (local SQLite buffer when 4G drops), USB `scrcpy` + `adb reverse tcp:8080 tcp:8080` stage demo.
 3. **Physical Passive Tag & 6-Role RBAC:**
    - Compact **battery-free passive QR/NFC passport tag** on cargo seals (GPS lives in Flutter Mobile App, not the tag).
    - **6 Authenticated Roles** (`MINE_OPERATOR`, `DRIVER`, `ENERGY_PROVIDER`, `LAB_AUDITOR`, `CUSTOMS_BUYER`, `SECURITY_ADMIN`) + `PUBLIC` unauthenticated scan (hiding driver PII & commercial prices).

@@ -1,0 +1,16 @@
+{
+  "id": "/passport-app",
+  "name": "MineraProof · Ачилтын паспорт",
+  "short_name": "MineraProof",
+  "description": "Ачилтын паспорт болон PDF тайлангийн хувилбарыг шалгах.",
+  "lang": "mn",
+  "start_url": "/passport-app",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "icons": [
+    { "src": "/passport-icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/passport-icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

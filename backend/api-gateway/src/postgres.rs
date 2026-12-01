@@ -112,8 +112,109 @@ pub(crate) async fn public_passport(
     pool: &PgPool,
     code_or_license: &str,
 ) -> Result<PublicPassportDto, ApiError> {
-    let lot = fetch_lot(pool, None, Some(code_or_license)).await?;
-    Ok(PublicPassportDto::from(&lot))
+    let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    // Use one snapshot so the public passport cannot report a pre-void status
+    // with post-void evidence (or vice versa) during a concurrent BLOCK.
+    sqlx::query("set transaction isolation level repeatable read read only")
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    let lot = fetch_lot(&mut *tx, None, Some(code_or_license)).await?;
+    let mut passport = PublicPassportDto::from(&lot);
+    let backed_by_signed_report: bool = sqlx::query_scalar(
+        r#"select exists(
+             select 1 from public.lot_revisions active
+             join public.lot_assay_reports ar on ar.lot_id=active.lot_id
+             join public.lot_revisions issued on issued.lot_id=ar.lot_id and issued.rev_num=ar.rev_num
+             where active.lot_id=$1 and active.rev_num=$2 and issued.rev_num<=active.rev_num
+                 and issued.lab_pdf_sha256=active.lab_pdf_sha256 and issued.lab_sig=active.lab_sig
+                 and active.state='ANCHORED_EFFECTIVE'
+                 and issued.state in ('ANCHORED_EFFECTIVE','SUPERSEDED')
+           )"#,
+    ).bind(lot.id).bind(i32::try_from(lot.effective_revision).map_err(ApiError::internal)?)
+    .fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
+    if !backed_by_signed_report {
+        passport.lab_pdf_sha256 = None;
+    }
+    if let Some(revocation) =
+        sqlx::query("select status,tx_hash,chain_id from public.chain_revocations where lot_id=$1")
+            .bind(lot.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(ApiError::internal)?
+    {
+        let status: String = revocation.try_get("status").map_err(ApiError::internal)?;
+        // A void intent is immediately effective locally, irrespective of the
+        // status of the chain or the confirmation worker.
+        passport.status = "VOIDED".to_owned();
+        passport.lab_pdf_sha256 = None;
+        if status == "CONFIRMED" {
+            passport.revocation_tx_hash =
+                revocation.try_get("tx_hash").map_err(ApiError::internal)?;
+            passport.revocation_chain_id =
+                revocation.try_get("chain_id").map_err(ApiError::internal)?;
+        }
+        passport.revocation_anchor_status = Some(status);
+    }
+    tx.commit().await.map_err(ApiError::internal)?;
+    Ok(passport)
+}
+
+/// Public, previously issued PDF commitments only. Never include drafts,
+/// download URLs, signer identities, device coordinates or commercial fields.
+pub(crate) async fn public_pdf_revisions(pool: &PgPool, code: &str) -> Result<Value, ApiError> {
+    let rows = sqlx::query(
+        r#"with lot as (
+                select id,lot_code,status,effective_revision
+                from public.lots where lot_code=$1 or mv_license=$1
+                order by (lot_code=$1) desc,created_at desc,id limit 1
+            )
+            select lot.lot_code, evidence.rev_num, evidence.sha256, evidence.public_state
+            from lot
+            left join public.lot_revisions effective
+              on effective.lot_id=lot.id and effective.rev_num=lot.effective_revision
+            left join lateral (
+                select r.rev_num,r.lab_pdf_sha256::text as sha256,
+                       case
+                         when r.state='REVOKED' then 'VOID'
+                         when lot.status='VOIDED' and r.lab_pdf_sha256=effective.lab_pdf_sha256
+                              and r.lab_sig=effective.lab_sig then 'VOID'
+                         when r.lab_pdf_sha256=effective.lab_pdf_sha256 and r.lab_sig=effective.lab_sig
+                              and effective.state='ANCHORED_EFFECTIVE' and lot.status<>'DISPUTED'
+                           then 'VERIFIED'
+                         when r.state='SUPERSEDED' or r.rev_num<lot.effective_revision then 'SUPERSEDED'
+                         else 'NOT_CURRENT'
+                       end as public_state
+                from public.lot_assay_reports ar
+                join public.lot_revisions r on r.lot_id=ar.lot_id and r.rev_num=ar.rev_num
+                where r.lot_id=lot.id and r.lab_pdf_sha256 is not null and r.lab_sig is not null
+                   and r.state in ('ANCHORED_EFFECTIVE','SUPERSEDED','REVOKED')
+                order by (r.lab_pdf_sha256=effective.lab_pdf_sha256 and r.lab_sig=effective.lab_sig)
+                  desc nulls last, r.rev_num desc
+                limit 101
+            ) evidence on true
+            order by (evidence.public_state in ('VERIFIED','VOID')) desc nulls last,evidence.rev_num desc"#,
+    )
+    .bind(code)
+    .fetch_all(pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let first = rows
+        .first()
+        .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
+    let lot_code: String = first.try_get("lot_code").map_err(ApiError::internal)?;
+    let mut items = Vec::new();
+    for row in rows.iter().take(100) {
+        let revision: Option<i32> = row.try_get("rev_num").map_err(ApiError::internal)?;
+        if let Some(revision) = revision {
+            items.push(json!({
+                "revision": revision,
+                "sha256": row.try_get::<String,_>("sha256").map_err(ApiError::internal)?,
+                "state": row.try_get::<String,_>("public_state").map_err(ApiError::internal)?,
+            }));
+        }
+    }
+    Ok(json!({"lotCode":lot_code,"items":items,"truncated":rows.len()>100}))
 }
 
 pub(crate) async fn get_lot(
@@ -162,7 +263,7 @@ pub(crate) async fn assert_lot_access(
                or ($2 in ('ENERGY_PROVIDER','LAB_AUDITOR') and exists(
                     select 1 from public.contract_milestones m
                     where m.lot_id=l.id and m.assigned_role::text=$2
-                      and (m.assigned_user_id is null or m.assigned_user_id=$4)
+                      and m.assigned_user_id=$4
                ))
              )
            )"#,
@@ -194,7 +295,7 @@ pub(crate) async fn assert_milestone_assignment(
              join public.lot_contracts c on c.id=m.contract_id
              where m.lot_id=$1 and m.milestone_code=$2
                and m.assigned_role::text=$3
-               and (m.assigned_user_id is null or m.assigned_user_id=$4)
+               and m.assigned_user_id=$4
                and c.status='ACTIVE'
            )"#,
     )
@@ -211,8 +312,8 @@ pub(crate) async fn assert_milestone_assignment(
     Ok(())
 }
 
-async fn fetch_lot(
-    pool: &PgPool,
+async fn fetch_lot<'e, E: sqlx::Executor<'e, Database = Postgres>>(
+    connection: E,
     id: Option<Uuid>,
     code_or_license: Option<&str>,
 ) -> Result<LotRecord, ApiError> {
@@ -242,7 +343,7 @@ async fn fetch_lot(
     )
     .bind(id)
     .bind(code_or_license)
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
@@ -425,7 +526,7 @@ pub(crate) async fn sync_push(
         }
 
         let row = sqlx::query(
-            "select curr_hash::text, latest_revision, org_id, driver_user_id from public.lots where id = $1 for update",
+            "select curr_hash::text, latest_revision, org_id, driver_user_id,status::text from public.lots where id = $1 for update",
         )
         .bind(mutation.lot_id)
         .fetch_optional(&mut *tx)
@@ -456,6 +557,11 @@ pub(crate) async fn sync_push(
         };
         if !authorized {
             return Err(ApiError::forbidden("LOT_NOT_ASSIGNED"));
+        }
+
+        let lot_status: String = row.try_get(4).map_err(ApiError::internal)?;
+        if matches!(lot_status.as_str(), "VOIDED" | "DISPUTED") {
+            return Err(ApiError::conflict("LOT_NOT_OPEN_TO_REVISIONS"));
         }
 
         if server_head != mutation.parent_hash {
@@ -518,8 +624,24 @@ pub(crate) async fn sync_push(
             org_id,
             &mutation.jcs_payload,
         )?;
-        let net_weight =
-            payload_string(&mutation.jcs_payload, "net_weight_t").unwrap_or_else(|| "0".to_owned());
+        let evidence = sqlx::query(
+            r#"select net_weight_t,cu_grade_pct,moisture_pct,irec_cert_id,scope2_tco2_per_t,
+                      lab_pdf_sha256::text,energy_sig,lab_sig
+               from public.lot_revisions where lot_id=$1 and rev_num=$2"#,
+        )
+        .bind(mutation.lot_id)
+        .bind(server_revision)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::conflict("LOT_REVISION_MISSING"))?;
+        let net_weight = payload_string(&mutation.jcs_payload, "net_weight_t")
+            .unwrap_or(evidence.try_get(0).map_err(ApiError::internal)?);
+        if !super::is_canonical_decimal(&net_weight, false) {
+            return Err(ApiError::unprocessable("INVALID_NET_WEIGHT"));
+        }
+        let energy_sig: Option<String> = evidence.try_get(6).map_err(ApiError::internal)?;
+        let lab_sig: Option<String> = evidence.try_get(7).map_err(ApiError::internal)?;
         insert_revision(
             &mut tx,
             mutation.lot_id,
@@ -527,14 +649,14 @@ pub(crate) async fn sync_push(
             &mutation.parent_hash,
             &new_hash,
             &net_weight,
-            payload_string(&mutation.jcs_payload, "cu_grade_pct"),
-            payload_string(&mutation.jcs_payload, "moisture_pct"),
-            payload_string(&mutation.jcs_payload, "irec_cert_id"),
-            payload_string(&mutation.jcs_payload, "scope2_tco2_per_t"),
-            payload_string(&mutation.jcs_payload, "lab_pdf_sha256"),
+            evidence.try_get(1).map_err(ApiError::internal)?,
+            evidence.try_get(2).map_err(ApiError::internal)?,
+            evidence.try_get(3).map_err(ApiError::internal)?,
+            evidence.try_get(4).map_err(ApiError::internal)?,
+            evidence.try_get(5).map_err(ApiError::internal)?,
             &mutation.sig,
-            None,
-            None,
+            energy_sig.as_deref(),
+            lab_sig.as_deref(),
             Some(actor_id),
             Some(request.device_id),
             Some(&device_public_key),
@@ -691,6 +813,91 @@ async fn create_offline_genesis(
     Ok(result)
 }
 
+pub(crate) struct AssayEvidence {
+    draft_id: Uuid,
+    sample: String,
+    report: String,
+    replaces: Option<String>,
+    copper: String,
+    moisture: Option<String>,
+}
+
+impl AssayEvidence {
+    pub(crate) fn from_fields(draft_id: Uuid, fields: &[Value]) -> Result<Self, ApiError> {
+        fn field<'a>(fields: &'a [Value], key: &str) -> Result<Option<&'a str>, ApiError> {
+            let mut entries = fields
+                .iter()
+                .filter(|f| f.get("key").and_then(Value::as_str) == Some(key));
+            let first = entries.next();
+            if entries.next().is_some() {
+                return Err(ApiError::unprocessable("DUPLICATE_ASSAY_FIELD"));
+            }
+            match first.and_then(|f| f.get("value")) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.trim()).filter(|s| !s.is_empty())),
+                _ => Err(ApiError::unprocessable("INVALID_ASSAY_FIELD")),
+            }
+        }
+        let required = |key| {
+            field(fields, key)?.ok_or_else(|| ApiError::unprocessable("REQUIRED_ASSAY_FIELD"))
+        };
+        let identity = |value: &str| -> Result<String, ApiError> {
+            let value = value.to_ascii_uppercase();
+            if value.len() > 80
+                || !value
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                || !value
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c))
+            {
+                return Err(ApiError::unprocessable("INVALID_ASSAY_ID"));
+            }
+            Ok(value)
+        };
+        let sample = identity(required("sample_id")?)?;
+        let report = identity(required("report_id")?)?;
+        let replaces = field(fields, "supersedes_report_id")?
+            .map(identity)
+            .transpose()?;
+        if replaces.as_ref() == Some(&report) {
+            return Err(ApiError::unprocessable("ASSAY_CANNOT_REPLACE_SELF"));
+        }
+        let copper = assay_percent(required("cu_grade_pct")?)?;
+        let moisture = field(fields, "moisture_pct")?
+            .map(assay_percent)
+            .transpose()?;
+        Ok(Self {
+            draft_id,
+            sample,
+            report,
+            replaces,
+            copper,
+            moisture,
+        })
+    }
+}
+
+fn assay_percent(value: &str) -> Result<String, ApiError> {
+    let (whole, decimals) = value
+        .split_once('.')
+        .map_or((value, None), |(a, b)| (a, Some(b)));
+    let number = whole.parse::<u8>().ok().filter(|n| *n <= 100);
+    if number.is_none()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || (whole.len() > 1 && whole.starts_with('0'))
+        || decimals.is_some_and(|d| {
+            !(1..=4).contains(&d.len())
+                || !d.bytes().all(|b| b.is_ascii_digit())
+                || (number == Some(100) && d.bytes().any(|b| b != b'0'))
+        })
+    {
+        return Err(ApiError::unprocessable("INVALID_ASSAY_PERCENT"));
+    }
+    Ok(value.to_owned())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn append_domain_revision(
     pool: &PgPool,
@@ -702,30 +909,94 @@ pub(crate) async fn append_domain_revision(
     signature_kind: &str,
     event_type: &str,
     source: &str,
+    assay: Option<&AssayEvidence>,
 ) -> Result<Value, ApiError> {
     verify_actor_signature(pool, auth, payload, signature).await?;
     let actor_id = parse_uuid(&auth.user_id, "INVALID_SUBJECT")?;
     let mut tx = pool.begin().await.map_err(ApiError::internal)?;
+    let lot = sqlx::query("select org_id,latest_revision,curr_hash::text as curr_hash, status::text as lot_status from public.lots where id=$1 for update")
+        .bind(lot_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
+    let previous_revision: i32 = lot.try_get("latest_revision").map_err(ApiError::internal)?;
     let row = sqlx::query(
-        r#"
-        select l.org_id, l.latest_revision, l.curr_hash::text as curr_hash,
-               r.net_weight_t, r.cu_grade_pct, r.moisture_pct, r.irec_cert_id,
-               r.scope2_tco2_per_t, r.lab_pdf_sha256::text as lab_pdf_sha256,
-               r.mine_sig, r.energy_sig, r.lab_sig
-        from public.lots l
-        join public.lot_revisions r
-          on r.lot_id=l.id and r.rev_num=l.latest_revision
-        where l.id=$1 for update of l
-        "#,
+        r#"select net_weight_t,cu_grade_pct,moisture_pct,irec_cert_id,scope2_tco2_per_t,
+                  lab_pdf_sha256::text as lab_pdf_sha256,mine_sig,energy_sig,lab_sig
+           from public.lot_revisions where lot_id=$1 and rev_num=$2"#,
     )
     .bind(lot_id)
+    .bind(previous_revision)
     .fetch_optional(&mut *tx)
     .await
     .map_err(ApiError::internal)?
-    .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
-    let org_id: Uuid = row.try_get("org_id").map_err(ApiError::internal)?;
-    let previous_revision: i32 = row.try_get("latest_revision").map_err(ApiError::internal)?;
-    let previous_hash: String = row.try_get("curr_hash").map_err(ApiError::internal)?;
+    .ok_or_else(|| ApiError::conflict("LOT_REVISION_MISSING"))?;
+    let lot_status: String = lot.try_get("lot_status").map_err(ApiError::internal)?;
+    if matches!(lot_status.as_str(), "VOIDED" | "DISPUTED") {
+        return Err(ApiError::conflict("LOT_NOT_OPEN_TO_REVISIONS"));
+    }
+    let (evidence_milestone, custody_acceptance_seq) = if let Some(evidence) = assay {
+        // Serialize against reassignment and keep consuming the draft, adding
+        // the revision, report linkage, and the audit event atomic.
+        let milestone = sqlx::query_scalar::<_, Uuid>(
+            r#"select m.id from public.contract_milestones m join public.lot_contracts c on c.id=m.contract_id
+               where m.lot_id=$1 and m.milestone_code='ASSAY_SIGNED'
+                 and m.assigned_user_id=$2 and c.status='ACTIVE' for update of m,c"#,
+        )
+        .bind(lot_id).bind(actor_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::forbidden("MILESTONE_NOT_ASSIGNED"))?;
+        let accepted =
+            super::custody::assert_received_for_assay(&mut tx, lot_id, &evidence.sample, actor_id)
+                .await?;
+        let prior = sqlx::query_as::<_, (String, String)>(
+            "select sample_code,report_no from public.lot_assay_reports where lot_id=$1 order by rev_num desc limit 1",
+        )
+        .bind(lot_id).fetch_optional(&mut *tx).await.map_err(ApiError::internal)?;
+        if let Some((sample, report)) = prior {
+            if sample != evidence.sample || evidence.replaces.as_ref() != Some(&report) {
+                return Err(ApiError::conflict(
+                    "ASSAY_REPLACEMENT_DOES_NOT_MATCH_LATEST_REPORT",
+                ));
+            }
+        } else if evidence.replaces.is_some() {
+            return Err(ApiError::conflict("ASSAY_PREVIOUS_REPORT_NOT_REGISTERED"));
+        }
+        let already: bool = sqlx::query_scalar(
+            "select exists(select 1 from public.lot_assay_reports where lot_id=$1 and report_no=$2)",
+        ).bind(lot_id).bind(&evidence.report).fetch_one(&mut *tx).await.map_err(ApiError::internal)?;
+        if already {
+            return Err(ApiError::conflict("ASSAY_REPORT_ALREADY_REGISTERED"));
+        }
+        let reused_pdf: bool = sqlx::query_scalar(
+            r#"select exists(select 1 from public.lot_assay_reports ar
+               join public.lot_revisions r on r.lot_id=ar.lot_id and r.rev_num=ar.rev_num
+               where ar.lot_id=$1 and r.lab_pdf_sha256=$2)"#,
+        )
+        .bind(lot_id)
+        .bind(payload_string(payload, "lab_pdf_sha256"))
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+        if reused_pdf {
+            return Err(ApiError::conflict("ASSAY_PDF_ALREADY_REGISTERED"));
+        }
+        let changed = sqlx::query(
+            r#"update public.assay_drafts
+               set consumed_at=now(),approved_json_sha256=$5,extracted_fields=$6,box_2d=$7
+               where id=$1 and lot_id=$2 and created_by=$3 and consumed_at is null and pdf_sha256=$4"#,
+        )
+        .bind(evidence.draft_id).bind(lot_id).bind(actor_id)
+        .bind(payload_string(payload,"lab_pdf_sha256"))
+        .bind(payload_string(payload,"approved_json_sha256"))
+        .bind(&payload["extracted_fields"]).bind(&payload["box_2d"])
+        .execute(&mut *tx).await.map_err(ApiError::internal)?;
+        if changed.rows_affected() != 1 {
+            return Err(ApiError::conflict("ASSAY_DRAFT_MISSING_OR_CONSUMED"));
+        }
+        (Some(milestone), Some(accepted))
+    } else {
+        (None, None)
+    };
+    let org_id: Uuid = lot.try_get("org_id").map_err(ApiError::internal)?;
+    let previous_hash: String = lot.try_get("curr_hash").map_err(ApiError::internal)?;
     let new_revision = previous_revision
         .checked_add(1)
         .ok_or_else(|| ApiError::unprocessable("REVISION_OVERFLOW"))?;
@@ -756,10 +1027,16 @@ pub(crate) async fn append_domain_revision(
         &previous_hash,
         &new_hash,
         &net_weight,
-        payload_string(payload, "cu_grade_pct")
+        assay
+            .map(|e| e.copper.clone())
+            .or(payload_string(payload, "cu_grade_pct"))
             .or(row.try_get("cu_grade_pct").map_err(ApiError::internal)?),
-        payload_string(payload, "moisture_pct")
-            .or(row.try_get("moisture_pct").map_err(ApiError::internal)?),
+        if let Some(evidence) = assay {
+            evidence.moisture.clone()
+        } else {
+            payload_string(payload, "moisture_pct")
+                .or(row.try_get("moisture_pct").map_err(ApiError::internal)?)
+        },
         payload_string(payload, "irec_cert_id")
             .or(row.try_get("irec_cert_id").map_err(ApiError::internal)?),
         payload_string(payload, "scope2_tco2_per_t").or(row
@@ -777,6 +1054,22 @@ pub(crate) async fn append_domain_revision(
         &sealed,
     )
     .await?;
+    if let Some(evidence) = assay {
+        sqlx::query(
+            r#"insert into public.lot_assay_reports
+               (lot_id,rev_num,sample_code,report_no,supersedes_report_no,custody_acceptance_seq)
+               values($1,$2,$3,$4,$5,$6)"#,
+        )
+        .bind(lot_id)
+        .bind(new_revision)
+        .bind(&evidence.sample)
+        .bind(&evidence.report)
+        .bind(&evidence.replaces)
+        .bind(custody_acceptance_seq)
+        .execute(&mut *tx)
+        .await
+        .map_err(ApiError::internal)?;
+    }
     sqlx::query(
         "update public.lots set latest_revision=$2,curr_hash=$3,status='QUEUED_FOR_ANCHOR' where id=$1",
     )
@@ -794,11 +1087,13 @@ pub(crate) async fn append_domain_revision(
         sqlx::query(
             r#"update public.contract_milestones
                set status='COMPLETED',completed_at_utc=now(),evidence_sig_hash=$3
-               where lot_id=$1 and milestone_code=$2 and status<>'COMPLETED'"#,
+               where lot_id=$1 and milestone_code=$2 and status<>'COMPLETED'
+                 and ($4::uuid is null or id=$4)"#,
         )
         .bind(lot_id)
         .bind(milestone_code)
         .bind(sha256_hex(signature.as_bytes()))
+        .bind(evidence_milestone)
         .execute(&mut *tx)
         .await
         .map_err(ApiError::internal)?;
@@ -819,7 +1114,10 @@ pub(crate) async fn append_domain_revision(
     )
     .await?;
     tx.commit().await.map_err(ApiError::internal)?;
-    Ok(json!({"rev":new_revision,"curr_hash":new_hash,"state":"QUEUED_FOR_ANCHOR"}))
+    Ok(
+        json!({"rev":new_revision,"curr_hash":new_hash,"state":"QUEUED_FOR_ANCHOR",
+        "report_no":assay.map(|a| &a.report),"sample_code":assay.map(|a| &a.sample)}),
+    )
 }
 
 pub(crate) async fn audit_logs(pool: &PgPool) -> Result<Value, ApiError> {
@@ -1043,6 +1341,20 @@ async fn assert_registered_device(
 }
 
 fn validate_sync_binding(device_id: Uuid, mutation: &super::SyncMutation) -> Result<(), ApiError> {
+    for key in [
+        "lab_pdf_sha256",
+        "cu_grade_pct",
+        "moisture_pct",
+        "irec_cert_id",
+        "scope2_tco2_per_t",
+        "report_id",
+        "sample_id",
+        "supersedes_report_id",
+    ] {
+        if mutation.jcs_payload.get(key).is_some() {
+            return Err(ApiError::unprocessable("SYNC_CANNOT_SET_SIGNED_EVIDENCE"));
+        }
+    }
     let binding = mutation
         .jcs_payload
         .get("_sync")
@@ -1159,7 +1471,7 @@ pub(crate) async fn enqueue_escalation(
                or (r.role in ('ENERGY_PROVIDER','LAB_AUDITOR','DRIVER') and exists(
                     select 1 from public.contract_milestones m
                     where m.lot_id=l.id and m.assigned_role=r.role
-                      and (m.assigned_user_id is null or m.assigned_user_id=u.id)
+                      and m.assigned_user_id=u.id
                ))
              )"#,
     )

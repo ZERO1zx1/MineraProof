@@ -1,0 +1,25 @@
+{
+  "is_synthetic": true,
+  "jcs": [
+    {
+      "name": "UTF-16 key order",
+      "input": "{\"\\uE000\":2,\"😀\":1}",
+      "encoded": "{\"😀\":1,\"\uE000\":2}"
+    },
+    {
+      "name": "RFC 8785 numbers and safe integer limit",
+      "input": "[333333333.33333329,1E30,4.50,2e-3,1e-27,9007199254740991]",
+      "encoded": "[333333333.3333333,1e+30,4.5,0.002,1e-27,9007199254740991]"
+    },
+    {
+      "name": "Preserve Mongolian Cyrillic NFC and NFD",
+      "input": "{\"nfd\":\"Е\\u0308, И\\u0306, Ө, Ү\",\"nfc\":\"Ё, Й, Ө, Ү\"}",
+      "encoded": "{\"nfc\":\"Ё, Й, Ө, Ү\",\"nfd\":\"Е\u0308, И\u0306, Ө, Ү\"}"
+    }
+  ],
+  "cbor": [{
+    "name": "RFC 8949 bytewise integer key order",
+    "entries": [[-1, "b"], [100, "a"]],
+    "encoded_hex": "a218646161206162"
+  }]
+}

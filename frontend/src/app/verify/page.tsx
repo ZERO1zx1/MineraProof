@@ -1,21 +1,24 @@
 import type { Metadata } from "next";
 import { PdfVerifier } from "@/components/pdf-verifier";
+import { passportCode } from "@/lib/passport-code";
+import { stageDemoEnabled } from "@/lib/stage-demo";
 
-export const metadata: Metadata = { title: "1-byte PDF шалгагч" };
+export const metadata: Metadata = { title: "PDF тайлан шалгах" };
 
-export default function VerifyPage() {
+export default async function VerifyPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ lot?: string | string[] }>;
+}) {
+  const { lot } = await searchParams;
+  const initialLot = passportCode(lot) ?? "";
   return (
     <div className="page-shell">
       <header className="page-header">
-        <span className="eyebrow">ZERO-UPLOAD · WEBCRYPTO</span>
-        <h1>1-byte PDF tamper шалгагч</h1>
-        <p>
-          ISO 17025 PDF-ийн raw bytes hash-ийг registry commitment-тэй
-          харьцуулна. VERIFIED, TAMPERED, VOIDED төлөвүүдийг өнгө + icon +
-          label-аар ялгана.
-        </p>
+        <h1>PDF тайлан шалгах</h1>
+        <p>Тайлан бүртгэлтэй таарч байгаа эсэх, хүчинтэй эсвэл шинэ хувилбараар солигдсон эсэхийг шалгана.</p>
       </header>
-      <PdfVerifier />
+      <PdfVerifier key={initialLot} initialLot={initialLot} allowDemo={stageDemoEnabled()} />
     </div>
   );
 }

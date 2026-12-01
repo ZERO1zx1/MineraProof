@@ -29,8 +29,10 @@ use tower_http::{
 use uuid::Uuid;
 
 mod auth;
+mod custody;
 mod domain;
 mod geojson;
+mod gps;
 mod notifications;
 mod ntag;
 mod postgres;
@@ -39,6 +41,7 @@ pub mod security;
 pub use notifications::run as run_notification_worker;
 
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const DB_READINESS_TIMEOUT: StdDuration = StdDuration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct ApiConfig {
@@ -172,9 +175,16 @@ pub(crate) struct PublicPassportDto {
     lab_pdf_sha256: Option<String>,
     irec_cert_id: Option<String>,
     anchor_tx_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_anchor_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_tx_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revocation_chain_id: Option<i64>,
     concession_geo_json: Value,
     completed_milestones: u32,
     total_milestones: u32,
+    is_synthetic: bool,
 }
 
 impl From<&LotRecord> for PublicPassportDto {
@@ -187,9 +197,13 @@ impl From<&LotRecord> for PublicPassportDto {
             lab_pdf_sha256: lot.lab_pdf_sha256.clone(),
             irec_cert_id: lot.irec_cert_id.clone(),
             anchor_tx_hash: lot.anchor_tx_hash.clone(),
+            revocation_anchor_status: None,
+            revocation_tx_hash: None,
+            revocation_chain_id: None,
             concession_geo_json: lot.concession_geojson.clone(),
             completed_milestones: lot.completed_milestones,
             total_milestones: lot.total_milestones,
+            is_synthetic: lot.is_synthetic,
         }
     }
 }
@@ -215,6 +229,7 @@ pub struct AuditEntry {
 pub(crate) struct Store {
     lots: HashMap<Uuid, LotRecord>,
     lot_codes: HashMap<String, Uuid>,
+    demo_pdf_history: HashMap<Uuid, Vec<Value>>,
     audits: Vec<AuditEntry>,
     idempotency: HashMap<(String, Uuid), Value>,
 }
@@ -251,6 +266,36 @@ impl AppState {
         }
     }
 
+    /// Seeds only the existing isolated demo mode. No PostgreSQL row, signed
+    /// certificate, on-chain anchor, third-party API or live tenant is touched.
+    pub async fn seed_demo_report_history(&self, mut lot: LotRecord, voided: bool) {
+        assert!(self.config.demo_mode && self.pool.is_none() && lot.is_synthetic);
+        let original = sha256_hex(include_bytes!(
+            "../fixtures/demo-reports/assay-rev1-syn.pdf"
+        ));
+        let current = sha256_hex(include_bytes!(
+            "../fixtures/demo-reports/assay-rev2-syn.pdf"
+        ));
+        lot.latest_revision = 2;
+        lot.effective_revision = 2;
+        lot.status = if voided {
+            "VOIDED"
+        } else {
+            "ANCHORED_EFFECTIVE"
+        }
+        .to_owned();
+        lot.lab_pdf_sha256 = Some(current.clone());
+        let history = vec![
+            json!({"revision":2,"sha256":current,"state":if voided {"VOID"} else {"VERIFIED"}}),
+            json!({"revision":1,"sha256":original,"state":"SUPERSEDED"}),
+        ];
+        let mut store = self.store.write().await;
+        store.lot_codes.insert(lot.lot_code.clone(), lot.id);
+        store.lot_codes.insert(lot.mv_license.clone(), lot.id);
+        store.demo_pdf_history.insert(lot.id, history);
+        store.lots.insert(lot.id, lot);
+    }
+
     pub async fn insert_fixture(&self, lot: LotRecord) {
         let mut store = self.store.write().await;
         store.lot_codes.insert(lot.lot_code.clone(), lot.id);
@@ -275,7 +320,11 @@ pub fn app(state: AppState) -> Router {
         ]);
 
     Router::new()
+        .merge(custody::routes())
+        .merge(gps::routes())
         .route("/healthz", get(health))
+        .route("/api/v1/demo/reports/{sample}", get(demo_report))
+        .route("/readyz", get(ready))
         .route("/api/v1/auth/bootstrap", post(auth::bootstrap))
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/me", get(auth::me))
@@ -293,6 +342,10 @@ pub fn app(state: AppState) -> Router {
             post(domain::register_device_key),
         )
         .route("/api/v1/public/passport/{lot_code}", get(public_passport))
+        .route(
+            "/api/v1/public/passport/{lot_code}/pdf-revisions",
+            get(public_pdf_revisions),
+        )
         .route(
             "/api/v1/public/qr-trust/{lot_code}/{revision}",
             get(domain::qr_trust),
@@ -342,13 +395,26 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/v1/lots/{id}/energy", post(domain::attach_energy))
         .route(
+            "/api/v1/lots/{id}/assign-evidence",
+            post(domain::assign_evidence),
+        )
+        .route(
             "/api/v1/lots/{id}/assign-driver",
             post(domain::assign_driver),
         )
-        .route("/api/v1/lots/{id}/assay-parse", post(domain::assay_parse))
+        .route(
+            "/api/v1/lots/{id}/assay-parse",
+            post(domain::assay_parse).layer(DefaultBodyLimit::max(51 * 1024 * 1024)),
+        )
         .route("/api/v1/lots/{id}/assay-sign", post(domain::assay_sign))
-        .route("/api/v1/lots/{id}/export-gate", post(domain::export_gate))
-        .route("/api/v1/lots/{id}/gps", post(domain::gps_checkpoint))
+        .route(
+            "/api/v1/lots/{id}/export-gate",
+            get(domain::export_gate_review).post(domain::export_gate),
+        )
+        .route(
+            "/api/v1/lots/{id}/gps",
+            get(domain::list_gps_checkpoints).post(domain::gps_checkpoint),
+        )
         .route(
             "/api/v1/lots/{id}/messages",
             post(domain::post_message).get(domain::get_messages),
@@ -358,7 +424,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/v1/audit/logs", get(audit_logs))
         .route("/api/v1/audit/verify", get(domain::audit_verify))
         .route("/api/v1/audit/export/{lot_id}", get(domain::audit_export))
-        .layer(RequestBodyLimitLayer::new(50 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(51 * 1024 * 1024))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
@@ -435,6 +501,65 @@ async fn health() -> Json<Value> {
     Json(json!({"status":"ok","service":"mineraproof-api-gateway"}))
 }
 
+async fn demo_report(
+    State(state): State<AppState>,
+    Path(sample): Path<String>,
+) -> Result<Response, ApiError> {
+    if !state.config.demo_mode || state.pool.is_some() {
+        return Err(ApiError::not_found("REPORT_NOT_FOUND"));
+    }
+    let pdf: &'static [u8] = match sample.as_str() {
+        "original" => include_bytes!("../fixtures/demo-reports/assay-rev1-syn.pdf"),
+        "current" => include_bytes!("../fixtures/demo-reports/assay-rev2-syn.pdf"),
+        "mismatch" => include_bytes!("../fixtures/demo-reports/assay-mismatch-syn.pdf"),
+        _ => return Err(ApiError::not_found("REPORT_NOT_FOUND")),
+    };
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/pdf"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        pdf,
+    )
+        .into_response())
+}
+
+async fn ready(State(state): State<AppState>) -> impl IntoResponse {
+    let (status, mode, database) = match (state.config.demo_mode, &state.pool) {
+        (true, None) => (StatusCode::OK, "synthetic", "not_required"),
+        (true, Some(_)) => (StatusCode::SERVICE_UNAVAILABLE, "synthetic", "unexpected"),
+        (false, None) => (StatusCode::SERVICE_UNAVAILABLE, "production", "unavailable"),
+        (false, Some(pool)) => {
+            // One budget covers both acquiring the connection and the round trip.
+            let result = tokio::time::timeout(
+                DB_READINESS_TIMEOUT,
+                sqlx::query_scalar::<_, i32>("select 1").fetch_one(pool),
+            )
+            .await;
+            if matches!(result, Ok(Ok(1))) {
+                (StatusCode::OK, "production", "ok")
+            } else {
+                (StatusCode::SERVICE_UNAVAILABLE, "production", "unavailable")
+            }
+        }
+    };
+    let readiness = if status.is_success() {
+        "ready"
+    } else {
+        "not_ready"
+    };
+    (
+        status,
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "status":readiness,
+            "service":"mineraproof-api-gateway",
+            "mode":mode,
+            "database":database,
+        })),
+    )
+}
+
 async fn public_passport(
     State(state): State<AppState>,
     Path(lot_code): Path<String>,
@@ -489,6 +614,42 @@ async fn public_passport(
         .get(id)
         .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
     Ok(Json(PublicPassportDto::from(lot)))
+}
+
+async fn public_pdf_revisions(
+    State(state): State<AppState>,
+    Path(lot_code): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if lot_code.is_empty() || lot_code.len() > 64 {
+        return Err(ApiError::bad_request("INVALID_LOT_CODE"));
+    }
+    if let Some(pool) = &state.pool {
+        return Ok(Json(postgres::public_pdf_revisions(pool, &lot_code).await?));
+    }
+    let store = state.store.read().await;
+    let lot = store
+        .lot_codes
+        .get(&lot_code)
+        .and_then(|id| store.lots.get(id))
+        .ok_or_else(|| ApiError::not_found("LOT_NOT_FOUND"))?;
+    if let Some(items) = store.demo_pdf_history.get(&lot.id) {
+        return Ok(Json(
+            json!({"lotCode":lot.lot_code,"items":items,"truncated":false}),
+        ));
+    }
+    let items: Vec<_> = lot
+        .lab_pdf_sha256
+        .as_ref()
+        .filter(|_| lot.status == "ANCHORED_EFFECTIVE" || lot.status == "VOIDED")
+        .map(|hash| {
+            json!({"revision":lot.effective_revision,"sha256":hash,
+            "state": if lot.status == "VOIDED" { "VOID" } else { "VERIFIED" }})
+        })
+        .into_iter()
+        .collect();
+    Ok(Json(
+        json!({"lotCode":lot.lot_code,"items":items,"truncated":false}),
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -620,7 +781,7 @@ async fn list_lots(
                   or ($1='CUSTOMS_BUYER' and c.buyer_org_id=$2)
                   or ($1 in ('ENERGY_PROVIDER','LAB_AUDITOR')
                       and m.assigned_role::text=$1
-                      and (m.assigned_user_id is null or m.assigned_user_id=$3))
+                      and m.assigned_user_id=$3)
                order by l.created_at desc,l.id
                limit 500"#,
         )
@@ -1093,6 +1254,114 @@ mod tests {
     async fn body_json(response: Response) -> Value {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn probe(router: &Router, uri: &str) -> Response {
+        router
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn production_config() -> ApiConfig {
+        ApiConfig {
+            demo_mode: false,
+            ..ApiConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn example_pdfs_are_available_only_in_isolated_demo_mode() {
+        let path = "/api/v1/demo/reports/current";
+        let live = app(AppState::new(production_config()));
+        assert_eq!(probe(&live, path).await.status(), StatusCode::NOT_FOUND);
+        let demo = app(AppState::new(ApiConfig::default()));
+        assert_eq!(
+            probe(&demo, "/api/v1/demo/reports/unknown").await.status(),
+            StatusCode::NOT_FOUND
+        );
+        let response = probe(&demo, path).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/pdf");
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            &bytes[..],
+            include_bytes!("../fixtures/demo-reports/assay-rev2-syn.pdf")
+        );
+    }
+
+    #[tokio::test]
+    async fn readiness_marks_synthetic_mode_ready_without_database() {
+        let router = app(AppState::new(ApiConfig::default()));
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CACHE_CONTROL],
+            "no-store"
+        );
+        assert_eq!(
+            body_json(response).await,
+            json!({"status":"ready","service":"mineraproof-api-gateway","mode":"synthetic","database":"not_required"}),
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_production_pool_is_not_ready() {
+        let router = app(AppState::new(production_config()));
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_json(response).await["database"], "unavailable");
+    }
+
+    #[tokio::test]
+    async fn readiness_fails_closed_but_liveness_survives_a_closed_pool() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://local:local@127.0.0.1/test")
+            .unwrap();
+        pool.close().await;
+        let router = app(AppState::with_postgres(production_config(), pool));
+
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body_json(response).await,
+            json!({"status":"not_ready","service":"mineraproof-api-gateway","mode":"production","database":"unavailable"}),
+        );
+        let response = probe(&router, "/healthz").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            body_json(response).await,
+            json!({"status":"ok","service":"mineraproof-api-gateway"})
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires MINERAPROOF_GPS_TEST_DATABASE_URL (disposable PostgreSQL)"]
+    async fn readiness_recovers_when_a_real_postgres_connection_becomes_available() {
+        let url = std::env::var("MINERAPROOF_GPS_TEST_DATABASE_URL").unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let router = app(AppState::with_postgres(production_config(), pool.clone()));
+        let response = probe(&router, "/readyz").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["database"], "ok");
+
+        // Holding the only slot exercises the HTTP deadline, not SQLx's longer
+        // default pool-acquisition timeout.
+        let held = pool.acquire().await.unwrap();
+        let response = tokio::time::timeout(StdDuration::from_secs(5), probe(&router, "/readyz"))
+            .await
+            .expect("readiness exceeded its short database budget");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body_json(response).await["database"], "unavailable");
+        drop(held);
+        assert_eq!(probe(&router, "/readyz").await.status(), StatusCode::OK);
     }
 
     #[tokio::test]

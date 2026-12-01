@@ -1,6 +1,7 @@
 import "server-only";
 
 import { NextResponse } from "next/server";
+import { requestOrigin, secureSessionCookie } from "@/lib/request-origin";
 
 export const API_ORIGIN = (
   process.env.API_BASE_URL ||
@@ -16,7 +17,13 @@ export type TokenBundle = {
   org_id?: string | null;
 };
 
-const secure = process.env.NODE_ENV === "production";
+function localHttpEnabled() {
+  return process.env.MINERAPROOF_ALLOW_LOOPBACK_HTTP === "true";
+}
+
+function originFor(request: Request) {
+  return requestOrigin(request, localHttpEnabled(), process.env.MINERAPROOF_WEB_ORIGIN);
+}
 
 export function jsonProxy(upstream: Response) {
   return new NextResponse(upstream.body, {
@@ -29,7 +36,8 @@ export function jsonProxy(upstream: Response) {
   });
 }
 
-export function setSessionCookies(response: NextResponse, bundle: TokenBundle) {
+export function setSessionCookies(response: NextResponse, bundle: TokenBundle, request: Request) {
+  const secure = secureSessionCookie(originFor(request), localHttpEnabled(), request.headers.get("host"));
   response.cookies.set("mp_access", bundle.access_token, {
     httpOnly: true,
     secure,
@@ -52,7 +60,8 @@ export function setSessionCookies(response: NextResponse, bundle: TokenBundle) {
   });
 }
 
-export function clearSessionCookies(response: NextResponse) {
+export function clearSessionCookies(response: NextResponse, request: Request) {
+  const secure = secureSessionCookie(originFor(request), localHttpEnabled(), request.headers.get("host"));
   response.cookies.set("mp_access", "", {
     httpOnly: true,
     secure,
@@ -82,7 +91,7 @@ export async function upstreamJson(path: string, body: unknown) {
 
 export function rejectCrossSite(request: Request) {
   const origin = request.headers.get("origin");
-  if (origin && origin !== new URL(request.url).origin) {
+  if (origin && origin !== originFor(request).origin) {
     return NextResponse.json(
       { code: "CROSS_SITE_REQUEST_REJECTED" },
       { status: 403 },

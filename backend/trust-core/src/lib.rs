@@ -87,13 +87,21 @@ pub fn verify_domain_signature(
     public_key: &[u8; 32],
     signature: &[u8; 64],
 ) -> Result<(), TrustError> {
-    let key = VerifyingKey::from_bytes(public_key).map_err(|_| TrustError::InvalidPublicKey)?;
-    let signature = Signature::from_bytes(signature);
     let digest = passport_digest(value)?;
     let mut message = Vec::with_capacity(domain.len() + digest.len());
     message.extend_from_slice(domain);
     message.extend_from_slice(&digest);
-    key.verify_strict(&message, &signature)
+    verify_ed25519_message(&message, public_key, signature)
+}
+
+fn verify_ed25519_message(
+    message: &[u8],
+    public_key: &[u8; 32],
+    signature: &[u8; 64],
+) -> Result<(), TrustError> {
+    let key = VerifyingKey::from_bytes(public_key).map_err(|_| TrustError::InvalidPublicKey)?;
+    let signature = Signature::from_bytes(signature);
+    key.verify_strict(message, &signature)
         .map_err(|_| TrustError::InvalidSignature)
 }
 
@@ -255,12 +263,74 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn jcs_sorts_keys_by_utf16_code_units() {
-        let value = json!({"😀": 1, "\u{E000}": 2});
-        assert_eq!(
-            String::from_utf8(canonicalize(&value).unwrap()).unwrap(),
-            "{\"😀\":1,\"\":2}"
-        );
+    fn shared_canonical_vectors() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/crypto/canonical_vectors.json"
+        ))
+        .unwrap();
+        for vector in fixture["jcs"].as_array().unwrap() {
+            let value: Value = serde_json::from_str(vector["input"].as_str().unwrap()).unwrap();
+            let actual = canonicalize(&value).unwrap();
+            assert_eq!(
+                actual,
+                vector["encoded"].as_str().unwrap().as_bytes(),
+                "{}",
+                vector["name"]
+            );
+        }
+        for vector in fixture["cbor"].as_array().unwrap() {
+            let entries: Vec<(i64, String)> =
+                serde_json::from_value(vector["entries"].clone()).unwrap();
+            let values = entries
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>();
+            let actual = cbor2::to_canonical_vec(&values).unwrap();
+            assert_eq!(
+                hex::encode(actual),
+                vector["encoded_hex"],
+                "{}",
+                vector["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn checks_c2sp_wycheproof_ed25519() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/crypto/wycheproof/ed25519_test.json"
+        ))
+        .unwrap();
+        let mut count = 0;
+        for group in fixture["testGroups"].as_array().unwrap() {
+            let public_key: [u8; 32] = hex::decode(group["publicKey"]["pk"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            for vector in group["tests"].as_array().unwrap() {
+                let message = hex::decode(vector["msg"].as_str().unwrap()).unwrap();
+                let signature = hex::decode(vector["sig"].as_str().unwrap()).unwrap();
+                let accepted = <[u8; 64]>::try_from(signature).is_ok_and(|signature| {
+                    verify_ed25519_message(&message, &public_key, &signature).is_ok()
+                });
+                match vector["result"].as_str().unwrap() {
+                    "valid" => assert!(accepted, "Wycheproof test {}", vector["tcId"]),
+                    "invalid" => assert!(!accepted, "Wycheproof test {}", vector["tcId"]),
+                    "acceptable" => {
+                        // Wycheproof leaves acceptance of mixed-order keys to the verifier.
+                        if vector["flags"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("SmallOrderPublicKey"))
+                        {
+                            assert!(!accepted, "Wycheproof test {}", vector["tcId"]);
+                        }
+                    }
+                    result => panic!("unknown Wycheproof result: {result}"),
+                }
+                count += 1;
+            }
+        }
+        assert_eq!(fixture["numberOfTests"], count);
     }
 
     #[test]
@@ -268,6 +338,14 @@ mod tests {
         assert!(matches!(
             canonicalize(&json!({"unsafe": 9_007_199_254_740_992_u64})),
             Err(TrustError::UnsafeInteger(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_negative_zero_in_signing_payload() {
+        assert!(matches!(
+            canonicalize(&json!([-0.0])),
+            Err(TrustError::NegativeZero(_))
         ));
     }
 
