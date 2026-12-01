@@ -13,6 +13,7 @@ import 'package:uuid/uuid.dart';
 import '../core/app_config.dart';
 import '../models/app_database.dart';
 import '../models/cose_qr_payload.dart';
+import '../models/passport_revision_state.dart';
 import '../services/api_service.dart';
 import '../services/device_signer.dart';
 import '../services/gps_tracker_service.dart';
@@ -81,8 +82,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(
       _restoreSession()
           .catchError((Object _) {
-            if (mounted)
+            if (mounted) {
               setState(() => _status = 'Нэвтрэлтийг сэргээж чадсангүй');
+            }
           })
           .whenComplete(() {
             if (mounted) setState(() => _restoringSession = false);
@@ -567,11 +569,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             'lot_code': payload.lotCode,
             'mv_license': payload.mvLicense,
             'qr_revision': payload.effectiveRevision,
-            'qr_revision_state': onlineTrust
-                ? revisionState
-                : 'OFFLINE_NOT_CURRENT',
-            if (currentRevision != null) 'current_revision': currentRevision,
-            if (currentStatus != null) 'current_status': currentStatus,
+            'qr_revision_state': scannedPassportRevisionState(
+              online: onlineTrust,
+              scannedRevision: payload.effectiveRevision,
+              scannedState: revisionState,
+              currentRevision: currentRevision is int ? currentRevision : null,
+              currentStatus: currentStatus is String ? currentStatus : null,
+            ),
+            'current_revision': ?currentRevision,
+            'current_status': ?currentStatus,
             if (!onlineTrust) 'cached_at': trust['cached_at'],
             'trust_source': onlineTrust ? 'SERVER' : 'OFFLINE_CACHE',
           };
@@ -1027,6 +1033,7 @@ class _ResultPanel extends StatelessWidget {
   static String _display(Object? value) => switch (value) {
     null => '—',
     'OFFLINE_NOT_CURRENT' => 'Одоогийн төлөвийг офлайн шалгахгүй',
+    'SIGNATURE_ONLY' => 'Гарын үсэг таарсан, одоогийн төлөв батлагдаагүй',
     'OFFLINE_CACHE' => 'Офлайн хадгалсан түлхүүр',
     'ANCHORED_EFFECTIVE' => 'Бүртгэлд хүчинтэй',
     'SUPERSEDED' => 'Солигдсон',

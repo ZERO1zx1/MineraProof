@@ -1,10 +1,11 @@
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri::Manager as _;
-    let migrations = vec![tauri_plugin_sql::Migration {
-        version: 1,
-        description: "desktop offline outbox",
-        sql: r#"
+    let migrations = vec![
+        tauri_plugin_sql::Migration {
+            version: 1,
+            description: "desktop offline outbox",
+            sql: r#"
           create table if not exists weighbridge_outbox (
             id text primary key,
             payload_json text not null,
@@ -17,13 +18,15 @@ pub fn run() {
             updated_at_utc text not null
           );
         "#,
-        kind: tauri_plugin_sql::MigrationKind::Up,
-    }, tauri_plugin_sql::Migration {
-        version: 2,
-        description: "bind weighbridge outbox to exact lot, origin and user",
-        sql: include_str!("../migrations/0002_bind_weighbridge.sql"),
-        kind: tauri_plugin_sql::MigrationKind::Up,
-    }];
+            kind: tauri_plugin_sql::MigrationKind::Up,
+        },
+        tauri_plugin_sql::Migration {
+            version: 2,
+            description: "bind weighbridge outbox to exact lot, origin and user",
+            sql: include_str!("../migrations/0002_bind_weighbridge.sql"),
+            kind: tauri_plugin_sql::MigrationKind::Up,
+        },
+    ];
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .plugin(
