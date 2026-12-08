@@ -1,18 +1,40 @@
+# Build artifacts
+target/
+**/target/
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+**/build/
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+src-tauri/gen/
+
+# Local environment and secrets
 .env
 .env.*
 !.env.example
-target/
-node_modules/
-.next/
-out/
-coverage/
-__pycache__/
-.venv/
-.pytest_cache/
-*.pyc
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+certs/
+
+# Local databases and logs
 *.db
 *.sqlite
+*.sqlite3
 *.log
-dist/
-frontend/public/pdfjs/
 
+# OS and editor state
+.DS_Store
+.idea/
+.vscode/
+*.iml
+
+# Local scratch and archived project copies
+minera_trash/

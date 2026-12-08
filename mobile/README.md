@@ -1,30 +1,33 @@
-# MineraProof Android client
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-Flutter 3.50 / Android client for Mine Operators, Drivers, and Customs Buyers. It contains no server secret.
+# Run and deploy your AI Studio app
 
-## Implemented flows
+This contains everything you need to run your app locally.
 
-- Email/phone password login and biometric-bound per-device registration.
-- Ed25519 with its seed encrypted by Android Keystore-backed secure storage and Strong Biometric required for every key read/sign operation. AndroidKeyStore itself does not expose Ed25519 signing handles.
-- Atomic Drift offline lot + mutation queue, signed genesis sync, preserved conflicts, GPS/message FIFO queues.
-- Deterministic CBOR COSE_Sign1 (`alg=-19`) Base45 QR with a 200-byte binary limit.
-- QR public passport and Desktop remote-login scan, local 3-digit confirmation, and biometric approval.
-- NTAG 424 DNA NDEF/SUN scan and backend CMAC verification.
-- Android foreground GPS tracking at 10 seconds / 25 metres with local-first signed checkpoints.
+View your app in AI Studio: https://ai.studio/apps/edf81770-b58f-4e02-9652-3dcee1182ad7
 
-## Build
+## Run Locally
 
-Only public values are accepted:
+**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
 
-```bash
-flutter pub get
-dart run build_runner build --delete-conflicting-outputs
-flutter analyze
-flutter test
-flutter build apk --release --target-platform android-arm64 \
-  --dart-define=API_BASE_URL=https://api.example.mn
-```
 
-Production release signing is injected by the build environment. The checked-in Android configuration uses the debug keystore only for installable development builds.
+1. Open Android Studio
+2. Select **Open** and choose the directory containing this project
+3. Allow Android Studio to fix any incompatibilities as it imports the project.
+4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
+5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
+6. Run the app on an emulator or physical device
+7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
 
-Physical-device validation still requires Android 14, an enrolled Class 3 biometric, NFC, camera, and location permission on the target Redmi Note 12 Pro.
+## Backend compatibility note
+
+The QR approval flow is not yet compatible with the checked-in Axum backend:
+
+- Axum verifies an Ed25519 signature over the byte sequence `jti || nonce(raw) || matchCode`.
+- `MineraProofRepository.approveLoginChallenge` signs the UTF-8 string `"jti||nonce"` with an EC P-256 key (`StrongBoxKeyManager`, `SHA256withECDSA`) and omits the match code.
+- The bind request sends the EC public key, while `/api/v1/mobile/bind` requires a 32-byte Ed25519 key. Android Keystore does not expose Ed25519 signing, so the phone needs a software Ed25519 key wrapped by the existing StrongBox AES key (or a backend protocol change) before end-to-end QR login can work.
+- The Retrofit DTOs target an older API shape. Axum serializes sessions in camelCase (`accessToken`, `refreshToken`, `sessionId`) while the mobile models annotate snake_case fields, and `/mobile/bind` now returns `{passportId, cosePassportB64, session}` instead of `{passport_id, cert_cbor, access_token}`. The auth and bind DTOs must be regenerated against `backend/src/routes` before the Android client can talk to this server.
+
+The web portal is wired to the checked-in Axum contract; the web README documents the remaining phone signature gap from the browser side.

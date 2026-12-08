@@ -1,0 +1,92 @@
+<resources>
+    <string name="app_name">MineraProof</string>
+    <string name="hce_service_description">MineraProof ISO-DEP Digital Passport Card</string>
+    <string name="hce_aid_group_description">MineraProof Employee Smart Passport</string>
+
+    <!-- Navigation -->
+    <string name="nav_passport">Паспорт</string>
+    <string name="nav_field_ops">Талбай</string>
+    <string name="nav_sync_auth">Синк</string>
+
+    <!-- Sync Status Pill -->
+    <string name="sync_status_online">Сүлжээтэй</string>
+    <string name="sync_status_offline">Оффлайн</string>
+    <string name="sync_status_syncing">Синк хийж байна…</string>
+    <string name="sync_status_pending_format">%1$d хүлээгдэж буй</string>
+    <string name="sync_status_conflict_format">%1$d зөрүүтэй</string>
+
+    <!-- Passport Screen -->
+    <string name="cta_nfc_scan">NFC Уншуулах</string>
+    <string name="cta_remote_login">Нэвтрэх</string>
+    <string name="cta_activate_passport">Паспорт идэвхжүүлэх</string>
+    <string name="passport_verified_badge">Баталгаажсан</string>
+    <string name="passport_unactivated_badge">Идэвхжүүлээгүй</string>
+    <string name="passport_flip_hint">Эргүүлэх</string>
+    <string name="passport_hce_active">HCE Карт идэвхтэй</string>
+    <string name="passport_hce_inactive">HCE Карт унтраалттай</string>
+    <string name="passport_role_operator">Талбайн оператор</string>
+    <string name="passport_role_driver">Тээврийн жолооч</string>
+    <string name="passport_role_inspector">Хяналтын байцаагч</string>
+
+    <!-- Activation Sheet -->
+    <string name="activation_title">Паспорт холбох</string>
+    <string name="activation_subtitle">Төхөөрөмжийн түлхүүр үүсгэж гэрээний дугаараар баталгаажуулна</string>
+    <string name="activation_full_name">Овог, нэр</string>
+    <string name="activation_contract_no">Гэрээний дугаар</string>
+    <string name="activation_invite_token">Урилгын код (Invite Token)</string>
+    <string name="activation_role_label">Үүрэг</string>
+    <string name="activation_submit">Түлхүүр үүсгэж холбох</string>
+
+    <!-- NFC Sheet -->
+    <string name="nfc_sheet_title">NFC Карт уншуулах</string>
+    <string name="nfc_sheet_prompt">Паспорт картаа утасны ар талд ойртуулна уу</string>
+    <string name="nfc_unavailable_note">Энэ төхөөрөмжид NFC чип илэрсэнгүй. SUN/NDEF өгөгдөл шалгах эсвэл QR ашиглах боломжтой.</string>
+    <string name="nfc_manual_sun_hint">SUN URI эсвэл NDEF өгөгдөл оруулах</string>
+    <string name="nfc_verify_button">Чип баталгаажуулах</string>
+    <string name="nfc_cloned_warning">Хуулбарлагдсан карт илэрлээ (422)</string>
+    <string name="nfc_revoked_warning">Хүчингүй болсон паспорт (CRL)</string>
+    <string name="nfc_verified_ok">Чип амжилттай баталгаажлаа</string>
+
+    <!-- Field Ops Screen -->
+    <string name="field_title">Талбайн бүртгэл</string>
+    <string name="field_tab_lot">Ачилт</string>
+    <string name="field_tab_gps">GPS</string>
+    <string name="field_tab_verify">Шалгах</string>
+    <string name="field_lot_code">Лотын код</string>
+    <string name="field_weight_tonnes">Жин (тонн)</string>
+    <string name="field_site_zone">Талбайн бүс</string>
+    <string name="field_sign_save">Гарын үсэг зурж хадгалах</string>
+    <string name="field_gps_start">GPS маршрут эхлүүлэх</string>
+    <string name="field_gps_stop">GPS зогсоох</string>
+    <string name="field_gps_active">Маршрут бичигдэж байна (10с / 25м)</string>
+    <string name="field_gps_idle">GPS бичлэг зогссон</string>
+    <string name="field_scan_qr">QR / Карт шалгах</string>
+    <string name="field_recent_events">Сүүлийн бүртгэлүүд</string>
+    <string name="field_empty_events">Одоогоор талбайн бүртгэл алга байна</string>
+
+    <!-- Sync & Login Screen -->
+    <string name="sync_title">Синк ба Нэвтрэлт</string>
+    <string name="sync_now_button">Одоо синк хийх</string>
+    <string name="sync_queue_empty">Оффлайн дараалал хоосон — бүгд синк хийгдсэн</string>
+    <string name="sync_conflict_title">Зөрүү илэрлээ (409)</string>
+    <string name="sync_conflict_rebase">Серверийн толгой дээр шинэчлэх</string>
+    <string name="sync_conflict_keep_flagged">Админд үлдээх</string>
+    <string name="login_sheet_title">Нэвтрэлт батлах</string>
+    <string name="login_match_code_label">Тохирох 3 оронтой код</string>
+    <string name="login_approve_cta">Биометрээр батлах</string>
+    <string name="login_reject_cta">Татгалзах</string>
+    <string name="login_no_challenge">Идэвхтэй нэвтрэх хүсэлт алга байна</string>
+    <string name="login_ws_connected">Шууд холбогдсон</string>
+    <string name="login_ws_disconnected">Сүлжээ хүлээж байна</string>
+    <string name="server_url_label">Дотоод серверийн хаяг (LAN / USB)</string>
+    <string name="server_save_ping">Хадгалах &amp; Шалгах</string>
+
+    <!-- Content descriptions -->
+    <string name="cd_settings">Тохиргоо</string>
+    <string name="cd_nfc_icon">NFC дүрс</string>
+    <string name="cd_passport_card">3D Ажилтны Паспорт карт</string>
+    <string name="cd_close">Хаах</string>
+    <string name="cd_verified_shield">Баталгаажсан бамбай</string>
+    <string name="cd_qr_code">Оффлайн гэрчилгээний QR код</string>
+    <string name="cd_camera_preview">Камерын QR уншигч</string>
+</resources>

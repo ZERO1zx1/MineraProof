@@ -1,0 +1,63 @@
+name: mineraproof
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mineraproof
+      POSTGRES_USER: mineraproof
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mineraproof -d mineraproof"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    security_opt:
+      - no-new-privileges:true
+
+  backend:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      # Inside the compose network the database is reached by service name.
+      DATABASE_URL: postgres://mineraproof:${POSTGRES_PASSWORD}@postgres:5432/mineraproof
+      # The API listens on all container interfaces but is published only to
+      # host loopback below. Change the port mapping for private-LAN access.
+      BIND_ADDR: 0.0.0.0:8080
+      # Keep the Prometheus listener on container loopback; the published port
+      # is likewise host-loopback only.
+      METRICS_ADDR: 0.0.0.0:9101
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9101:9101"
+    volumes:
+      - ./certs:/certs:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS --insecure https://127.0.0.1:8080/api/v1/health 2>/dev/null
+          || curl -fsS http://127.0.0.1:8080/api/v1/health
+          || exit 1
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  pgdata:

@@ -1,0 +1,13 @@
+target
+.git
+.gitignore
+.env
+certs
+*.log
+*.pem
+*.key
+tests
+mineraproof_backend_system_design.md
+README.md
+docker-compose.yml
+.dockerignore

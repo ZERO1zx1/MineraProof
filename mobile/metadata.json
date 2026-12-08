@@ -1,0 +1,6 @@
+{
+  "name": "MineraProof",
+  "description": "Cryptographic NFC smart-card passport, offline-first field operations, and private LAN sync for mining operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
